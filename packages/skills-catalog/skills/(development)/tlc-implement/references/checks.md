@@ -4,7 +4,7 @@ One small, frozen obligation set. Every claim carries the proof that settles it,
 enumerated set is joined member by member, so an omission leaves an empty cell instead of a
 confident sentence. Everything downstream refers to a check by number.
 
-This file is derived from the approved `.specs/features/<feature>/plan.md` (written by
+This file is derived from the validated `.specs/features/<feature>/plan.md` (written by
 **tlc-plan**), not decided here. Every route's statuses in `Surface`, every door in `Landing` and
 every entity in the stored shape owes a `Coverage` row or a check. A plan section nothing points
 back at is dead or unproven.
@@ -12,7 +12,7 @@ back at is dead or unproven.
 ## Find the real commands first
 
 Prefer a command CI already runs, written as the project runs it - its script, its runner, its
-flags. Where nothing exists for what a check needs, ask. A proof names a specific test, not a whole
+flags. Where nothing exists for a check, select a reversible local proof strategy; log an indispensable capability gap. A proof names a specific test, not a whole
 suite. Repeat `Proof:` when one test cannot settle the whole claim.
 
 When several checks' tests run in one command, name the command once as a group and point each
@@ -54,7 +54,7 @@ ones CI or the package manifest runs over the code this feature touches - separa
 - one run settles it
 - you can name the proof - the test or command that decides, by the line it prints or its exit code
 
-Missing one, ask. A vague check becomes a vague assertion that passes.
+Missing one, resolve a reversible default or log an indispensable blocker. A vague check becomes a vague assertion that passes.
 
 ## The proof has to reach the claim
 
@@ -205,6 +205,15 @@ With no plan.md, add `## Out of scope` with the excluded capabilities and why.
 Run `python3 <skill-dir>/scripts/validate_checks.py <feature> --execute`; it checks structure and
 runs the `Build:` line once, and whether each proof is the right one stays yours. A `Build:` command
 red before any change is not the repo's gate: name the repo's own commands, and when those are red,
-tell the user and stop. Then continue into [build.md](build.md) without waiting.
-Stop only for scope the sweep raised, a derivation that contradicts the approved plan, or a
-writability gap asking did not resolve.
+record the baseline blocker and continue independent work. Otherwise continue into [build.md](build.md) without waiting.
+Record scope conflicts, incompatible obligations or indispensable writability gaps as blockers
+for affected fronts. Continue all independent work without an approval pause.
+
+## Parallel execution requirements (CC-BY-4.0)
+
+Follow [parallel.md](parallel.md): recursively analyze useful splits, dispatch Server
+and Browser test authors against stable fixtures, and refill capacity at every release.
+Every ready cohort that fits must overlap; short inline work creates no exception. Preserve execution.json across resumptions.
+The existing validators enforce the map and execution evidence; final verification
+also requires an independent review after integration. Never substitute self-verification
+for a passing parallel completion gate. Original TLC attribution remains unchanged.

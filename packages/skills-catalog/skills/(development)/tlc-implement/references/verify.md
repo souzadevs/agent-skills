@@ -27,7 +27,7 @@ a new session and write `Verifier: self-verified (degraded - no sub-agent)`; the
    the fix changed code re-saves every picture at the new `HEAD` and resumes the round-1 screens
    sub-agent for round 2 (it is the last), writes the closing commit into each finding, and runs the gate.
    There is no second Verifier: the script shows the proofs green at the new `HEAD`, the fixed tests
-   among them. What still fails goes to the user.
+   among them. Record what still fails as an unresolved blocker and continue independent work; do not request approval or claim completion.
 
 ## What the Verifier does
 
@@ -54,8 +54,7 @@ or that sit at another level than the repo's test docs name for that layer.
 
 **The plan against the captures.** When a capture binds, a check or criterion that contradicts what
 it draws - a label spelled differently, a state turned into a screen of its own - is a finding, even
-with a green proof. Departures listed in `## Differences from the source` with `Confirmed: y` are
-approved.
+with a green proof. Departures listed in `## Differences from the source` with `Confirmed: y` must cite actual user instructions already on record; do not fabricate confirmation.
 
 ## Report
 
@@ -98,10 +97,19 @@ python3 <skill-dir>/scripts/validate_verification.py <feature>
 It reads `proofs.md` at `HEAD` (every check and run has a passing row), the `## Checks` table (a
 row with a test for every check),
 `screens.md` when a criterion cites a capture (round 1 or 2, judged at a `HEAD` no code commit has
-passed), the plan's `**Approved**:` line, and every finding closed. `0`
+passed), the plan's `**Request**:` provenance or legacy `**Approved**:` line, and every finding closed. `0`
 the feature is done.
 
 ## Distill lessons
 
 After the gate passes, turn each finding into one lesson with `scripts/lessons.py`
 ([memory.md](memory.md)). A feature with no finding records nothing.
+
+## Parallel execution requirements (CC-BY-4.0)
+
+Follow [parallel.md](parallel.md): recursively analyze useful splits, dispatch Server
+and Browser test authors against stable fixtures, and refill capacity at every release.
+Every ready cohort that fits must overlap; short inline work creates no exception. Preserve execution.json across resumptions.
+The existing validators enforce the map and execution evidence; final verification
+also requires an independent review after integration. Never substitute self-verification
+for a passing parallel completion gate. Original TLC attribution remains unchanged.

@@ -21,7 +21,7 @@ derivation from them, which is where omissions surface.
 
 What it checks:
   ERROR  - no `Build:` line naming the repo's build, type check and lint commands (or `none - <why>`)
-  ERROR  - a sibling plan.md with no `**Approved**: <date> - user: "<their words>"` line
+  ERROR  - a sibling plan.md with neither real **Request** provenance nor a legacy **Approved** line
   ERROR  - a required section is missing (Checks, Coverage, Swept)
   ERROR  - a check with no `Proof:` line
   ERROR  - a `run <name>` proof with no `Run <name>:` line, or with no expected line after `|`
@@ -277,15 +277,27 @@ def check_file(path):
     with open(path, "r", encoding="utf-8") as f:
         raw = f.read().splitlines()
     lines = strip_fences(raw)
-    errors, warnings = [], []
+    from parallel_run import check_feature
+    errors, warnings = check_feature(os.path.dirname(path), execution=False), []
 
     if not any(re.match(r"^\**\s*Build\s*\**\s*:\s*\S", ln.strip(), re.IGNORECASE) for ln in lines):
         errors.append("no `Build:` line - name the repo's build, type check and lint commands (or `Build: none - <why>`); "
                       "a green test suite does not show the code compiles")
     plan = _plan_lines(path)
+    if not os.path.isfile(os.path.join(os.path.dirname(path), "plan.md")):
+        bounds = section_bounds(lines, "Intent")
+        if not bounds or not any(line.strip() for line in lines[slice(*bounds)]):
+            errors.append("a small ticket without a plan needs a nonempty ## Intent section")
+        if not errors:
+            import json
+            with open(os.path.join(os.path.dirname(path), "parallel.json"), encoding="utf-8") as stream:
+                if len(json.load(stream)["fronts"]) != 1:
+                    errors.append("a ticket without a plan requires one justified atomic front")
+    elif not plan:
+        errors.append("empty plan.md cannot authorize implementation")
     if plan and not plan_approved(plan):
-        errors.append("plan.md has no `**Approved**: <YYYY-MM-DD> - user: \"<their words>\"` line - checks are "
-                      "written from an approved plan; present it and stop, never write the approval yourself")
+        errors.append("plan.md has no `**Approved**: <YYYY-MM-DD> - user: \"<their words>\"` legacy line or a valid **Request** provenance line - "
+                      "record the actual user request or explicit local reference; never invent approval")
 
     # Sections.
     for name in REQUIRED_SECTIONS:
@@ -457,7 +469,7 @@ def red_build(path, root):
             errors.append(
                 f"Build is red before building: `{cmd}` exit {code} - {first.strip()[:100]}. check_proofs.py "
                 f"and the gate hold the feature to this line, so name the repo's own build, type check and lint "
-                f"commands; if those are red before any change, tell the user and stop")
+                f"commands; if those are red before any change, record the failing baseline and block only dependent work")
     return errors
 
 

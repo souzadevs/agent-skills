@@ -83,4 +83,4 @@ it holds the inventory. Where it cannot be resumed, a fresh one starts from `scr
 the rows marked `differs` on the re-saved pictures and marks each `same` or `differs` again. A row
 marked `same` that the new picture visibly breaks is marked `differs - regression`; nothing else is
 added and nothing that passed is re-judged. It sets `**Round**: 2` and the new `**HEAD**`. There is no third round: what still
-differs goes to the user.
+differs is an unresolved blocker. Continue independent work without asking for approval or claiming a passing feature.

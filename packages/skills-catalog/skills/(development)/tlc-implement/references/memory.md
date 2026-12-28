@@ -33,24 +33,24 @@ old row's status to `superseded by AD-NNN`) and say why.
 
 A compaction is a resume: the summary keeps the task and drops the rules. Re-read `SKILL.md` and the
 reference for the phase the files show, then read `.specs/STATE.md` and the feature's files -
-`plan.md` and its `**Approved**:` line, `checks.md` with its completion marks and `## Handoff`,
+`plan.md` and its `**Request**:` provenance (or legacy `**Approved**:`), `checks.md` with its completion marks and `## Handoff`,
 `proofs.md`, `verification.md`, `screens.md` - and reconcile them against git: the commits are
 fact; a note written before a crash is intent. After a compaction in the middle of a run, continue
-when the files and git agree, and stop only on a conflict. In a new session, propose the next step
-before writing code.
+when the files and git agree, and record indispensable conflicts as blockers. In a new session, resume the
+next validated local step directly when the original request authorizes building.
 
 Where the files put you - the first row that holds:
 
 | The files show                                                                                    | Next                                                                                           |
 | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `plan.md` with no `**Approved**:` line                                                            | stop: the plan goes back to **tlc-plan** and the user                                          |
+| `plan.md` with neither valid `**Request**:` nor legacy `**Approved**:`                                                            | recover real request provenance through **tlc-plan**; never invent it; block only dependent work                                          |
 | no `checks.md`                                                                                    | Checks                                                                                         |
 | a check not closed                                                                                | Build; a check whose commit is on the branch is closed - mark it                               |
 | a screen and no `**Walked:**` line                                                                | the walk and the pictures (build.md)                                                           |
 | no `proofs.md`, or one at another commit than `HEAD`, and nothing dispatched                      | `check_proofs.py`                                                                              |
 | `**Dispatched:**` names a sub-agent whose report is not on disk (`verification.md`, `screens.md`) | wait for it; send it again only when it cannot return - a new session - and say so on the line |
 | an open finding, or `screens.md` `**Round**: 1` that diverges or names an older `HEAD`            | the fix pass, then round 2                                                                     |
-| `screens.md` `**Round**: 2`                                                                       | the script and the gate; what still fails goes to the user - there is no third round           |
+| `screens.md` `**Round**: 2`                                                                       | the script and the gate; record remaining failures as blockers and continue independent work - there is no third round           |
 
 ## Lessons
 
@@ -107,3 +107,12 @@ Load `confirmed` only, filtered to the area this feature touches.
 A confirmed lesson loaded for this feature whose failure recurred anyway: `lessons.py penalize --id
 L-NNN`. Two penalties quarantine it. To disable the layer for a project, delete `.specs/lessons.json`
 and `.specs/LESSONS.md`.
+
+## Parallel execution requirements (CC-BY-4.0)
+
+Follow [parallel.md](parallel.md): recursively analyze useful splits, dispatch Server
+and Browser test authors against stable fixtures, and refill capacity at every release.
+Every ready cohort that fits must overlap; short inline work creates no exception. Preserve execution.json across resumptions.
+The existing validators enforce the map and execution evidence; final verification
+also requires an independent review after integration. Never substitute self-verification
+for a passing parallel completion gate. Original TLC attribution remains unchanged.

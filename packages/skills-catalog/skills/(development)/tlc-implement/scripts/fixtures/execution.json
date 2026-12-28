@@ -1,0 +1,48 @@
+{
+  "runs": [
+    {
+      "front": "A",
+      "instance": "agent-A",
+      "source": "subagent",
+      "start": "2026-12-28T12:00:00+00:00",
+      "end": "2026-12-28T12:01:00+00:00",
+      "delivery": "Synthetic fixture delivery A",
+      "evidence": ".specs/features/billing/parallel-evidence.txt"
+    },
+    {
+      "front": "B",
+      "instance": "agent-B",
+      "source": "subagent",
+      "start": "2026-12-28T12:00:10+00:00",
+      "end": "2026-12-28T12:03:00+00:00",
+      "delivery": "Synthetic fixture delivery B",
+      "evidence": ".specs/features/billing/parallel-evidence.txt"
+    },
+    {
+      "front": "C",
+      "instance": "agent-C",
+      "source": "subagent",
+      "start": "2026-12-28T12:01:15+00:00",
+      "end": "2026-12-28T12:02:00+00:00",
+      "delivery": "Synthetic fixture delivery C",
+      "evidence": ".specs/features/billing/parallel-evidence.txt"
+    }
+  ],
+  "blocks": [],
+  "integration": {
+    "at": "2026-12-28T12:03:10+00:00",
+    "instance": "integrator",
+    "evidence": ".specs/features/billing/parallel-evidence.txt"
+  },
+  "reviews": [
+    {
+      "front": "review",
+      "instance": "agent-review",
+      "source": "subagent",
+      "start": "2026-12-28T12:03:11+00:00",
+      "end": "2026-12-28T12:03:30+00:00",
+      "delivery": "Synthetic fixture delivery review",
+      "evidence": ".specs/features/billing/parallel-evidence.txt"
+    }
+  ]
+}

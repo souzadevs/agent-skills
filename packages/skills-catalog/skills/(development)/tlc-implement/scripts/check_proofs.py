@@ -174,6 +174,11 @@ def main(argv=None):
     if not os.path.exists(checks_path):
         print(f"check_proofs: no checks.md under {fdir}", file=sys.stderr)
         return 2
+    from parallel_run import check_feature
+    issues = check_feature(fdir, root, require_review=False)
+    if issues:
+        print('check_proofs: parallel gate failed\n' + '\n'.join(issues))
+        return 1
     checks, runs, build, walked = read_checks(checks_path)
     screens = screens_verdicts(fdir)
     bash, shell_label = shell_of()

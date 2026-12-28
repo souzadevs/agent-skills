@@ -480,6 +480,8 @@ def scaffold():
     for name in ("plan.md", "checks.md", "verification.md", "proofs.md"):
         if os.path.isfile(os.path.join(FIXTURES, name)):
             shutil.copyfile(os.path.join(FIXTURES, name), os.path.join(fdir, name))
+    from parallel_selftest import seed
+    seed(root)
     # A capture the binding cases cite; the gates check that it exists, never its format.
     os.makedirs(os.path.join(fdir, "captures"))
     open(os.path.join(fdir, "captures", "billing--card-form.png"), "wb").close()
@@ -721,6 +723,8 @@ def run_proofs_tooling():
     root = tempfile.mkdtemp(prefix="proofs-")
     fdir = os.path.join(root, ".specs", "features", FEATURE)
     os.makedirs(fdir)
+    from parallel_selftest import seed
+    seed(root)
     write_artifact(os.path.join(root, "runner.py"), RUNNER)
     r = '"' + sys.executable.replace("\\", "/") + '" runner.py'
     unit = {"unit": f'{r} 0 "PASS billing suspends on a failed charge (3 ms)" "PASS billing keeps a paid account"'}
@@ -890,7 +894,9 @@ def main(argv=None):
             print("          " + out.strip().replace("\n", "\n          "))
         shutil.rmtree(root)
 
-    tooling = [run_tooling()]
+    from parallel_selftest import main as parallel_tests
+    from dispatch_selftest import main as dispatch_tests
+    tooling = [parallel_tests() == 0, dispatch_tests() == 0, run_tooling()]
     if shipped("check_proofs"):
         tooling.append(run_proofs_tooling())
     tooling_ok = all(tooling)

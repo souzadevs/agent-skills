@@ -18,7 +18,7 @@ What it checks:
            `<capture>.running.png`, or a picture at another size than its capture (1x, 2x, 3x pass)
   ERROR  - a browser proof that names no `.running.png`, or one that is not on disk
   ERROR  - a `walk` proof and no `**Walked:**` line in the Handoff
-  ERROR  - plan.md with no `**Approved**: <date> - user: "<their words>"` line
+  ERROR  - plan.md with neither real **Request** provenance nor a legacy **Approved** line
   ERROR  - screens.md with no `**Round**:` line or past round 2, no `**HEAD**`, or code changed after
            the HEAD it judged
   WARN   - the report says self-verified (author == verifier: a degraded gate)
@@ -229,7 +229,7 @@ def _screens_verdicts(fdir, name):
                       f"the second and last round, so a resumed run knows which round it is in")
     elif rounds[0] > MAX_ROUNDS:
         errors.append(f"{name}: screens.md reads `**Round**: {rounds[0]}` - there is no third round; what still "
-                      f"differs after round 2 goes to the user")
+                      f"differs after round 2 is an unresolved blocker; continue independent work")
     judged = next((m.group(1) for m in (JUDGED_HEAD_RE.match(ln.strip()) for ln in lines) if m), None)
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(fdir))))
     if not judged:
@@ -239,7 +239,7 @@ def _screens_verdicts(fdir, name):
         if changed:
             errors.append(
                 f"{name}: screens.md judged {judged} and code changed since ({', '.join(changed[:4])}) - the "
-                f"screens sub-agent judges again at HEAD in round 2; after round 2 it goes to the user")
+                f"screens sub-agent judges again at HEAD in round 2; after round 2 record an unresolved blocker and continue independent work")
     for header, rows in tables:
         verdict_col = column(header, "verdict")
         for r in rows:
@@ -370,7 +370,9 @@ def _check_with_proofs(fdir, name, lines, checks_lines):
 
 
 def _check_feature(fdir, name):
-    errors, warnings = [], []
+    from parallel_run import check_feature
+    parallel_errors = check_feature(fdir)
+    errors, warnings = list(parallel_errors), []
     if not os.path.exists(os.path.join(fdir, "verification.md")):
         errors.append(
             f"{name}: no verification.md - the feature is not done until a fresh Verifier "
@@ -385,12 +387,13 @@ def _check_feature(fdir, name):
     cpath = os.path.join(fdir, "checks.md")
     checks_lines = strip_fences(_read(cpath)) if os.path.exists(cpath) else []
     errors, warnings = _check_with_proofs(fdir, name, lines, checks_lines)
+    errors += parallel_errors
     if "self-verified" in "\n".join(lines).lower():
         warnings.append(f"{name}: verification.md says self-verified - author == verifier, a degraded gate")
     plan = _plan_lines(fdir)
     if plan and not plan_approved(plan):
-        errors.append(f"{name}: plan.md has no `**Approved**: <YYYY-MM-DD> - user: \"<their words>\"` line - the "
-                      f"plan is approved by the user, in their words, before the checks")
+        errors.append(f"{name}: plan.md has no `**Approved**: <YYYY-MM-DD> - user: \"<their words>\"` legacy line or a valid **Request** provenance line - "
+                      f"record the real request or explicit local reference before the checks")
     if plan_owes_pictures(plan, checks_lines):
         errors += _screens_verdicts(fdir, name)
         errors += _screen_evidence(fdir, plan, name)

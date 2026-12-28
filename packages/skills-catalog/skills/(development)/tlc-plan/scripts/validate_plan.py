@@ -2,7 +2,7 @@
 """
 validate_plan.py - deterministic gate for a feature plan.md, run before writing checks.
 
-One artifact, one gate. The plan carries both halves a human confirms - what must be
+One artifact, one gate. The plan carries both halves the request constrains - what must be
 true (problem, criteria, assumptions) and what is being built (shape, surface, landing) -
 so this script turns the structural part of the review into a pass/fail run instead of
 trusting the model to remember it.
@@ -78,6 +78,9 @@ import argparse
 import os
 import re
 import sys
+
+from parallel_plan import validate_file as validate_parallel_file
+from lean_config import plan_approved
 
 from lean_config import BINDING_RE, NOT_BINDING_RE, _section, plan_marks_binding
 
@@ -416,7 +419,7 @@ def _drawn(name, text):
 
 
 def check_drawings(lines, shape, plan_path):
-    """The plan is read by the person who approves it, and a drawing is read before a list. The path
+    """The plan is read by the person who reads it, and a drawing is read before a list. The path
     and the data are drawn, and the drawing names the modules the list does, so the two cannot
     describe different systems."""
     errors = []
@@ -430,7 +433,7 @@ def check_drawings(lines, shape, plan_path):
     if hops and not paths:
         errors.append(
             "Shape lists the path but does not draw it - add a mermaid `sequenceDiagram` (a request and "
-            "its answer) or `flowchart` (branches, queues, jobs) numbered like the list; whoever approves "
+            "its answer) or `flowchart` (branches, queues, jobs) numbered like the list; whoever reads "
             "the plan reads the drawing first"
         )
     elif hops:
@@ -460,7 +463,7 @@ def check_drawings(lines, shape, plan_path):
             if f.lower().endswith(IMAGE_EXT) and ".running." not in f and f not in shown:
                 errors.append(
                     f"the capture `{f}` is not shown in the plan - put `![<name>](captures/{f})` on its "
-                    "Sources line so whoever approves sees the screen"
+                    "Sources line so whoever reads sees the screen"
                 )
     return errors
 
@@ -531,7 +534,7 @@ def check_differences(lines, plan_path):
         if not CONFIRMED_RE.match(confirmed):
             errors.append(
                 f"Differences '{cells[0][:40]}': Confirmed is '{confirmed[:20]}' - departing from a binding "
-                "source is the user's call; ask, then mark `y`"
+                "source is the user's call; require a real instruction already on record, otherwise preserve it and log a blocker"
             )
             continue
         cited = AD_ID_RE.findall(confirmed)
@@ -555,7 +558,15 @@ def check_file(path):
     with open(path, "r", encoding="utf-8") as f:
         raw = f.read().splitlines()
     lines = strip_fences(raw)
-    errors, warnings = [], []
+    directory = os.path.dirname(os.path.abspath(path))
+    mapping = os.path.join(directory, 'parallel.json')
+    errors, warnings = validate_parallel_file(mapping), []
+    if not plan_approved(lines):
+        errors.append("plan.md needs **Request**: <real user request or explicit local reference> "
+                      "or a legacy user-quoted **Approved** line; never fabricate provenance")
+    if not errors:
+        from compose import verify, read_json
+        errors += verify(directory, read_json(mapping))
 
     # Sections. A missing one and a deliberate "None" are different answers, and only the
     # second is contestable - which is the whole reason every section is required.

@@ -225,12 +225,12 @@ def with_binding_bare(s):
 CAPTURE = ".specs/features/billing/captures/billing--card-form.png"
 DIFFERENCES = (
     "## Differences from the source\n\n| Source shows | Product shows | Confirmed |\n| --- | --- | --- |\n"
-    "| Update card | Atualizar cartão | y - AD-002 |\n"
+    "| Update card | Update payment card | y - AD-002 |\n"
     "| invoice download link | nothing | y - AD-003 |\n\n"
 )
 STATE = (
     "# Project state\n\n## Decisions\n\n| ID | Decision | Rationale | Status | Date |\n| --- | --- | --- | --- | --- |\n"
-    "| AD-002 | Billing copy is Portuguese, not the design's English | asked \"Which language?\", answered Portuguese | active | 2026-10-23 |\n"
+    "| AD-002 | Billing copy uses the approved payment terminology | asked \"Which terminology?\", answered payment card | active | 2026-10-23 |\n"
     "| AD-003 | Billing ships without the invoice link | asked \"Invoice link now?\", answered TLC-420 | active | 2026-10-23 |\n"
     "| AD-004 | Billing shows a download link | superseded by AD-003 | superseded by AD-003 | 2026-10-22 |\n"
 )
@@ -477,7 +477,7 @@ def scaffold():
     root = tempfile.mkdtemp(prefix="tlc-selftest-")
     fdir = os.path.join(root, ".specs", "features", FEATURE)
     os.makedirs(fdir)
-    for name in ("plan.md", "checks.md", "verification.md", "proofs.md"):
+    for name in ("plan.md", "parallel.json", "checks.md", "verification.md", "proofs.md"):
         if os.path.isfile(os.path.join(FIXTURES, name)):
             shutil.copyfile(os.path.join(FIXTURES, name), os.path.join(fdir, name))
     # A capture the binding cases cite; the gates check that it exists, never its format.
@@ -891,6 +891,8 @@ def main(argv=None):
         shutil.rmtree(root)
 
     tooling = [run_tooling()]
+    from parallel_selftest import run as run_parallel_selftest
+    tooling.append(run_parallel_selftest())
     if shipped("check_proofs"):
         tooling.append(run_proofs_tooling())
     tooling_ok = all(tooling)

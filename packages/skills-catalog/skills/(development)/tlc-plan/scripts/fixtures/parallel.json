@@ -1,0 +1,29 @@
+{
+  "capacity": 2,
+  "fronts": [
+    {
+      "id": "SERVER",
+      "module": "catalog",
+      "split": "Server assertions are independently authored against stable fixtures without browser file ownership",
+      "deliverable": "Server contract assertions",
+      "contract": "HTTP v1 examples",
+      "depends_on": [],
+      "writes": [
+        "tests/server/"
+      ],
+      "why": ""
+    },
+    {
+      "id": "BROWSER",
+      "module": "catalog",
+      "split": "Browser gestures are independently authored against stable fixtures without server file ownership",
+      "deliverable": "Browser contract assertions",
+      "contract": "HTTP v1 examples",
+      "depends_on": [],
+      "writes": [
+        "tests/browser/"
+      ],
+      "why": ""
+    }
+  ]
+}

@@ -7,31 +7,32 @@ is [SKILL.md](../SKILL.md) rules 2, 3 and 6.
 ## Build against the source
 
 When the plan marks a source binding, the source is the reference, not the plan's description of
-it. Where a check or a criterion disagrees with the source, ask before building that part.
+it. Where a check or a criterion disagrees with the source, reconcile against the binding source; record an indispensable conflict and continue independent work.
 
 ## What is fixed and what is yours
 
-Fixed: the checks and the proofs each check names. Changing them is renegotiation with the user.
+Fixed: the checks and the proofs each check names. Do not weaken them. Reconcile contradictions against the actual request; record indispensable conflicts as blockers and continue independent work.
 
 Yours: order, decomposition, commits, where files go, naming, error shapes, helpers. The repo's
 conventions answer most of it.
 
 In `plan.md`, `Landing`, `Surface` and the stored shape are additive: a door found mid-build gets a
-row, and a row the user approved is not rewritten. The path and `Changes underneath` in `Shape` are
+row, and a frozen row is not rewritten. The path and `Changes underneath` in `Shape` are
 kept true: take a different path and change the hop in that commit. A fifth module in a feature
 scoped to two means the boundary was wrong; say so.
 
 ## Tests come from the checks
 
 Write each test from the check's claim and its concrete value, not from the implementation. A red
-proof is a stop. If a check or an approved `Landing` row turns out wrong or unbuildable, renegotiate
-with the user. Extra tests are welcome.
+proof blocks completion of that obligation. Diagnose and fix within scope, without approval.
+If a frozen check or `Landing` row is irreconcilable with the request, record the blocker and
+continue independent work. Extra tests are welcome.
 
 ## A door found mid-build
 
 Decide it yourself, then append the row to `Landing` with its literal shape and the rejected
 alternative before the code that closes it, in that code's commit. Written afterwards, it becomes a
-justification. A new door that contradicts nothing approved does not stop the build.
+justification. A new door that does not contradict the frozen contract does not stop the build.
 
 ## Commit
 
@@ -61,8 +62,8 @@ and deploys: [SKILL.md](../SKILL.md) rule 8.
 
 Green proofs do not show that a person can do what the plan promised, or that the screen looks like
 what was asked for. Open the running app and do what the plan promises as the user would, screens
-that share the state you changed included. If you cannot reach the app, hand the
-steps to the user.
+that share the state you changed included. If you cannot reach the app, record reproducible steps and the unavailable capability as a blocker; continue
+independent work.
 
 Save each state a capture draws beside it as `<capture>.running.png`, taken in a browser window at
 the capture's size - its pixel size over its scale - so the page lays out as the capture does; an
@@ -75,7 +76,7 @@ Something broken that a check covers is a red proof you missed: fix it. Somethin
 check covers is a missing obligation: append a check with its proof, say so, then fix it. A
 difference from a capture is fixed, not turned into a check.
 
-## Then stop
+## Then verify automatically
 
 What the user settles while you build goes on the `**Settled mid-build:**` line in the turn they
 say it, in their words - a compaction drops the chat, not the file. When you stop, append to
@@ -90,5 +91,14 @@ sent and marked `returned` when it is back. When both have returned, fix everyth
 one pass, rerun `check_proofs.py`, and when the fix changed code,
 re-save every picture at the new `HEAD` and resume the round-1 screens sub-agent for round 2 (a
 fresh one only when it cannot be resumed) - it is the last. Write each finding's closing commit, then run the gate. A commit that changes code after
-round 2 leaves a screen nobody judged: the gate says so, and it goes to the user. Close only when
+round 2 leaves a screen nobody judged: the gate says so; record the blocker and continue independent work. Close only when
 every sub-agent you dispatched has returned, and open the report with the gate's last line.
+
+## Parallel execution requirements (CC-BY-4.0)
+
+Follow [parallel.md](parallel.md): recursively analyze useful splits, dispatch Server
+and Browser test authors against stable fixtures, and refill capacity at every release.
+Every ready cohort that fits must overlap; short inline work creates no exception. Preserve execution.json across resumptions.
+The existing validators enforce the map and execution evidence; final verification
+also requires an independent review after integration. Never substitute self-verification
+for a passing parallel completion gate. Original TLC attribution remains unchanged.

@@ -6,7 +6,71 @@ file because they are one review. The checks come later, in **tlc-implement**, f
 deriving them in the same pass that decides the shape produces checks that ratify whatever was
 already assumed.
 
-## Before asking anything
+## Mandatory parallel scheduling contract
+
+Project-scoped customization. Original Tech Leads Club attribution and CC-BY-4.0 remain.
+Use English throughout this flow. Save `parallel.json` beside the single `plan.md` before
+execution. Validate both artifacts together. Do not create one product plan per worker.
+
+Recursively inspect every slice, between modules, down to each module, then within each
+module for independently useful deliverables. Record the concrete analysis in `split`.
+Stable contracts and fixtures permit concurrent Server tests and Browser tests authoring
+inside one module. Test running is separate and may require a working binary. Do not wait
+for implementation merely to write tests. Independent modules also start concurrently.
+No artificial waves or whole-group barriers. Release a front when its own prerequisites end.
+Atomic expressions need no fabricated split but require specific atomicity evidence.
+
+```json
+{
+  "capacity": 2,
+  "fronts": [
+    {
+      "id": "SERVER_TESTS",
+      "module": "catalog",
+      "split": "Catalog slice separates server and browser assertions against shared examples without shared writable files",
+      "deliverable": "Server contract tests covering success and validation errors",
+      "contract": "HTTP v1 contract and fixture examples in the validated plan",
+      "depends_on": [],
+      "writes": ["tests/server/"],
+      "why": ""
+    },
+    {
+      "id": "BROWSER_TESTS",
+      "module": "catalog",
+      "split": "Catalog slice has independently authored browser gestures using stable fixtures while server tests are authored separately",
+      "deliverable": "Browser tests for form gestures and empty states",
+      "contract": "HTTP v1 contract and fixture examples in the validated plan",
+      "depends_on": [],
+      "writes": ["tests/browser/"],
+      "why": ""
+    }
+  ]
+}
+```
+
+Every front requires strings `module` and `split` in addition to `id`, `deliverable`,
+`contract`, `why`, list `depends_on` and list `writes`. Use a nonempty specific `why` for
+one dependency or a single atomic front. For multiple dependencies also provide an object
+`dependency_evidence` keyed exactly by their IDs. Each value explains the missing artifact
+and the concrete blocker. Generic "same module", "one feature" and equivalent reasons
+are invalid. A second module uses its own `module` value and exclusive write paths, not a
+manufactured dependency on completion of the first module.
+
+Estimate integer `capacity` before dispatch. Record the worker mechanism, observed slots,
+reservations, or an explicit coordinator budget. Include a specific root `capacity_reason`
+when ready work exceeds the available slots, including limits greater than one. Distinguish
+measured limits from policy choices. Never infer CPU, RAM, or CLI limits from unrelated
+agent slots. The graph gate checks each topological ready set. The execution gate also
+checks actual readiness across levels as deliveries arrive. Paths reserve descendants even without a
+trailing slash. `src/catalog` and `src/catalog/routes.py` therefore conflict. Resources such
+as `@browser` have one owner. Assign common files to an integration owner.
+
+The gate rejects missing maps, cycles, invalid IDs, ownership conflicts, missing analysis
+and inadequate generic evidence. It checks structure and basic evidence specificity, not
+semantic truth. Independent review must verify actual blockers and observed capacity.
+Preserve this customization in version control before updating upstream skills.
+
+## Before resolving choices
 
 - Load confirmed lessons: `python3 <skill-dir>/scripts/lessons.py --root <project> list --status confirmed`
   (add `--scope` or `--query` for the area). Confirmed only. No store yet: skip.
@@ -15,13 +79,11 @@ already assumed.
 - Open every binding source in full - every capture, frame and state - before the first
   criterion.
 
-Facts you look up; decisions you ask. Ask only what is the user's: scope, priority, product
-behaviour, a trade-off.
-
-An open architectural bet (job or request cycle, which of two architectures) is settled first in
-an ADR, RFC or spike and linked. This file records the shape that won. When the source contradicts
-the code - a name the system does not use, an API that does not exist - say so and amend the
-source, or ask: a plan that quietly builds the right thing leaves the document others read wrong.
+Look up facts locally. Resolve reversible choices from the request, binding sources and
+project conventions; record the selected default and rationale. Settle architectural
+uncertainty with a local ADR or spike when reversible. Preserve source constraints.
+A truly indispensable missing fact or incompatible constraint is a recorded blocker
+for affected work, while independent fronts continue. Do not ask for a TLC approval.
 
 # What must be true
 
@@ -35,26 +97,18 @@ disagree with. Copy the evidence the source gives literally, or say it gives non
 Close the section with what is different for a user when this ships. That line is the goal the
 checks are held against.
 
-## How to ask
+## Resolve choices automatically
 
-A gray area is a decision that is the user's, has more than one defensible answer, and is not
-settled by the code. Anything else is an assumption you state and move on from.
+Use reversible defaults with evidence and record them in `## Assumptions`, with
+`Confirmed? n` unless the user actually confirmed them. `y` and `user delegated`
+are reserved for real user instructions, never inferred from this autonomous workflow.
+Do not expand scope. Keep newly discovered capabilities in `Out of scope`.
 
-Ask every gray area before presenting the plan, until the requirements leave no product decision
-to the builder. A gray area does not become an `Assumptions` row to save a question.
-
-- "You decide" is an answer: record it in `Assumptions` with `Confirmed? y` and rationale
-  `user delegated`. Write `user delegated` only when the user said it in the conversation.
-- Asking clarifies how, not whether to add a capability. A new capability that surfaces goes in
-  `Out of scope` with its reason.
-- Removing, renaming or changing something a binding source draws is the user's call. Ask it as
-  a `blocks` question with your recommendation, even when the system lacks the concept. It is
-  never resolved by an `Out of scope` row alone. The answer becomes an `AD-NNN` in
-  `.specs/STATE.md` whose rationale quotes the question and the option chosen; each departure it
-  approves lands in `## Differences from the source` citing that id.
-
-An assumption lands in `## Assumptions` with your default, the rationale and `Confirmed? n`. `y`
-means a human said so.
+Preserve binding captures. Departures must cite a real user instruction already
+available, stored as `AD-NNN` in `.specs/STATE.md` and linked from `## Differences
+from the source`. Without that instruction, preserve the source; an impossible
+constraint is an indispensable blocker. Continue independent work rather than
+inventing an answer or pausing for an approval.
 
 Each answer goes into the plan in the turn it arrives - a criterion, an `Assumptions` row with `y`,
 or an `AD-NNN` - not at the end of the conversation: a compaction keeps the file, not the chat.
@@ -67,7 +121,7 @@ decide. There is no table for it in the plan.
 
 | Surface                      | The decisions it always has                                                                                                                                                                                                                                                                                                                                                   |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| a screen or view             | empty, loading, error and unauthorised states; ordering of content; the window widths it must work at - the captures' sizes, or asked when no capture settles it; what a long list or a wide table does - what scrolls and what stays in view; what a destructive action confirms; what each control does when used - who acts, which control, what the page shows afterwards |
+| a screen or view             | empty, loading, error and unauthorised states; ordering of content; the window widths it must work at - the captures' sizes, or a recorded reversible default when no capture settles it; what a long list or a wide table does - what scrolls and what stays in view; what a destructive action confirms; what each control does when used - who acts, which control, what the page shows afterwards |
 | an API or webhook            | response shape, error shape with its codes, who may call it, versioning, rate limit behaviour                                                                                                                                                                                                                                                                                 |
 | a command or scheduled task  | output format, every flag and its default, exit codes, what it prints when it fails halfway                                                                                                                                                                                                                                                                                   |
 | a document or copy           | structure, tone, depth, what the reader does next                                                                                                                                                                                                                                                                                                                             |
@@ -118,11 +172,11 @@ request binds: it is the result the user expects, and the user does not have to 
 `non-binding` only when the user called it inspiration - a mood board, "something like X", a
 product cited for its feel - and its `Sources` line quotes them: `non-binding - user: "<their
 words>"`. Something the source draws that the stored model cannot hold, such as a code or a field,
-is a departure asked as above, never a reason to make the source non-binding. A binding source
+requires provenance as described above, never a reason to make the source non-binding. A binding source
 lives in files: export each frame or state, open ones included, to
 `.specs/features/<f>/captures/` with its structure beside it where the tool gives one, keep the link
-in `Sources` with the date, and ask for the files as a `blocks` question when you cannot reach it.
-Each capture's `Sources` line shows the image, `![<name>](captures/<file>)`, so whoever approves
+in `Sources` with the date, and log missing files as a blocker when you cannot reach it.
+Each capture's `Sources` line shows the image, `![<name>](captures/<file>)`, so whoever reads
 the plan sees the screen beside the criteria.
 
 **A screen with no reference gets outcomes, not layout.** Say what a user can see and do, never
@@ -160,7 +214,7 @@ what persists or goes out at the end. Name only modules that exist today, marked
 that a `Landing` door creates, marked `(door <n>)`; a new module with no door is `(new)` and its
 placement is the builder's. `single module - <name>` is complete.
 
-**The drawing.** The person approving the plan reads a drawing before a list, so draw the path in
+**The drawing.** The person reading the plan reads a drawing before a list, so draw the path in
 mermaid: a `sequenceDiagram` for a request and its answer, a `flowchart` when it branches, fans out
 or hands off to a queue or job. Number each arrow or node with its line in the list and name the
 same modules in both: the list says what each hop decides, the drawing shows the shape. Both stay
@@ -217,10 +271,15 @@ Every unresolved decision is a criterion, an `Assumptions` row, or an open quest
 ````markdown
 # <Feature>
 
-**Approved**: <written when the user approves - YYYY-MM-DD - user: "their words">
+**Request**: <actual user request or explicit local reference; never an invented approval>
 
 > Build this with **tlc-implement**. Every criterion becomes a check with a proof; nothing under
-> the open questions is settled while building.
+> indispensable blockers is guessed while building; independent fronts continue.
+
+## Parallelism
+
+Mandatory map in [parallel.json](parallel.json). Start ready fronts up to measured capacity.
+The map records recursive splitting, contracts, dependencies and exclusive write ownership.
 
 ## Problem
 
@@ -329,14 +388,15 @@ approved by the user.>
 - <what the user called inspiration> - non-binding - user: "<their words>" - <what it informs>
 ````
 
-## Then confirm
+## Validate, then continue
 
-Present the plan and stop: this is the one stop for a human. Name `Shape`, any `Landing` door
-with a live alternative, and anything that changes existing data or a consumed contract. Apply what
-the user changes, rerun the validator, and stop again at approval: the build is **tlc-implement**'s,
-from this file alone, and it may be a different agent with none of this conversation. When the user
-approves, write `**Approved**: <YYYY-MM-DD> - user: "<their words>"` under the title; one the user
-did not give is never written, and **tlc-implement** refuses to start without it.
+Run `validate_plan.py` on the plan and scheduling map. Record `**Request**` beneath
+the title using the actual request or explicit local source; legacy `**Approved**`
+remains supported, never synthesized. For a build request, continue through
+composition, checks and **tlc-implement** immediately after automatic gates pass.
+For analysis or planning only, deliver that artifact and stop at the requested scope.
+There is no TLC approval, OK or confirmation stage. Record indispensable blockers
+without pretending completion, and continue all independent fronts.
 
 ## Notes
 

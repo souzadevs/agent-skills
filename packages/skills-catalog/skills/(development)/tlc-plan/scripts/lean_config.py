@@ -25,10 +25,36 @@ APPROVED_RE = re.compile(
     re.IGNORECASE)
 
 
+# Request records provenance, not a fabricated approval. Callers strip fenced examples.
+REQUEST_RE = re.compile(r"^\*\*Request\*\*:\s*(.+?)\s*$", re.IGNORECASE)
+
+
+def plan_requested(plan_lines):
+    """A concrete request or explicit local reference; the coordinator must inspect provenance.
+
+    This validates structure, not the truth of a quoted instruction or its scope. A plan-only
+    request never authorizes a build; the coordinator must read the original request.
+    """
+    for line in plan_lines:
+        match = REQUEST_RE.match(line.strip())
+        if not match:
+            continue
+        value = match.group(1).strip().strip(" .`\"'")
+        if (len(value) >= 3 and re.search(r"\w", value)
+                and not re.fullmatch(r"<[^>]+>", value)
+                and value.lower() not in
+                {"none", "todo", "tbd", "pending", "request", "approved", "yes", "n/a"}):
+            return True
+    return False
+
+
 def plan_approved(plan_lines):
-    """True when plan.md carries `**Approved**: <date> - user: "<their words>"`. The approval is the
-    user's, so it carries their words; the chat that held it does not survive a compaction."""
-    return any(APPROVED_RE.match(s.strip()) for s in plan_lines)
+    """Compatibility API: real Request provenance or a legacy user-quoted Approved line.
+
+    A marker is not permission for external actions or a substitute for checking request scope.
+    Never invent an approval or infer permission to build from an analysis/plan-only request.
+    """
+    return plan_requested(plan_lines) or any(APPROVED_RE.match(s.strip()) for s in plan_lines)
 
 
 def read_runs(lines):
