@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Coordinate isolated TLC plans on a local develop-mix pivot. Never push or deploy."""
+import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+
+from autobuild import Delivery
+from autogate import digest, read_json, require
+from compose import store
+from hml_receipt import confirm, latest
+from parallel_plan import _overlap
+from status import report
+from tlc_import import _lock
+from tlc_session import now, safe
+
+LANDED = ('landed', 'healthy', 'superseded')
+ERRORS = (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError,
+          subprocess.SubprocessError, zipfile.BadZipFile)
+
+
+def dependencies(jobs):
+    before = {}
+    def visit(key, stack):
+        require(key in jobs and key not in stack, 'missing or cyclic dependency: '+key)
+        if key not in before:
+            parents = jobs[key]['needs']
+            before[key] = parents.union(*(visit(p, stack | {key}) for p in parents))
+        return before[key]
+    for key in jobs:
+        visit(key, set())
+    return before
+
+
+def width(fronts):
+    """Maximum independent set in the dependency order via a minimum chain cover."""
+    before = dependencies({k:dict(needs=set(f['depends_on'])) for k,f in fronts.items()})
+    matched = {}
+    def link(key, seen):
+        for prior in before[key] - seen:
+            seen.add(prior)
+            if prior not in matched or link(matched[prior], seen):
+                matched[prior] = key
+                return True
+        return False
+    return len(fronts) - sum(link(key, set()) for key in fronts)
+
+
+def select(jobs, ledger, free, limit, repair=None):
+    """Admit whole contracts. Reserve at most their maximum remaining concurrent authors."""
+    before = dependencies(jobs)
+    if repair:
+        pending = [k for k,r in ledger.items() if r['phase'] == 'landed']
+        require(len(pending) == 1 and repair not in ledger and pending[0] in jobs[repair]['needs'],
+                'repair must directly depend on the pending release')
+    room = limit - sum(r['phase'] not in ('healthy', 'superseded') for r in ledger.values())
+    chosen, blocked = [], {}
+    for key, job in jobs.items():
+        if key in ledger:
+            continue
+        reasons = []
+        for other, owner in jobs.items():
+            if key == other or key in before[other]:
+                continue
+            if other in before[key]:
+                if ledger.get(other, {}).get('phase') not in LANDED:
+                    reasons.append('await landing of '+other)
+            elif any(_overlap(a, b) for a in job['writes'] | job['inputs'] for b in owner['writes']):
+                reasons.append('declare order for shared paths with '+other)
+            elif other in ledger and any(_overlap(a,b) for a in job['writes'] for b in owner['inputs']):
+                reasons.append('declare order after existing reader '+other)
+        if job.get('error'):
+            reasons.append(job['error'])
+        if room <= 0 and key != repair:
+            reasons.append('preview backlog full')
+        if job['cost'] > free:
+            reasons.append('insufficient host slots')
+        if reasons:
+            blocked[key] = reasons
+        else:
+            chosen.append(key)
+            free -= job['cost']
+            room -= int(key != repair)
+    return chosen, blocked
+
+
+def git(root, *args):
+    exe = shutil.which('git')
+    require(exe, 'git required')
+    proc = subprocess.run([exe, '--no-replace-objects', *args], cwd=root, capture_output=True,
+                          timeout=60, encoding='utf-8', errors='replace')
+    require(proc.returncode == 0, 'Git rejected '+args[0]+'. Check base, history and working tree.')
+    return proc.stdout.rstrip('\n')
+
+
+def head(root):
+    return git(root, 'rev-parse', '--verify', 'HEAD')
+
+
+def pivot(root):
+    require(git(root, 'symbolic-ref', 'HEAD') == 'refs/heads/develop-mix',
+            'coordinator must be on develop-mix')
+    return head(root)
+
+
+def check_base(root, sha, inputs):
+    require(head(root) == sha, 'refresh checkout against the current pivot')
+    require(not git(root, 'status', '--porcelain', '--', '.', ':(exclude).specs/**'),
+            'unexpected uncommitted source or input')
+    for path, expected in inputs.items():
+        require(digest(safe(root, path).read_bytes()) == expected, 'reviewed output drift: '+path)
+
+
+def advance(root, source, sha, outputs, key):
+    """Fast-forward a reviewed local candidate. Diverged candidates need recomposition and review."""
+    old = pivot(root)
+    require(sha != old and head(source) == sha and outputs, 'expected a distinct reviewed candidate')
+    require(not git(root, 'status', '--porcelain'), 'preserve local pivot changes')
+    git(root, 'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', str(source), sha)
+    git(root, 'merge-base', '--is-ancestor', old, sha)
+    changed = git(root, 'diff', '--no-renames', '--name-only', '-z', old, sha).split('\0')
+    require(all(not name or name in outputs or name.startswith('.specs/features/'+key+'/') for name in changed),
+            'unexpected paths outside reviewed increment')
+    require(not git(source, 'status', '--porcelain', '--', *outputs), 'uncommitted reviewed output')
+    git(source, 'ls-files', '--error-unmatch', '--', *outputs)
+    check_base(source, sha, outputs)
+    require(pivot(root) == old, 'pivot moved during composition')
+    git(root, 'merge', '--ff-only', '--no-edit', sha)
+    check_base(root, sha, outputs)
+
+
+def complete(tip, spec, data):
+    """Historical success must not certify an unobserved change to the local pivot."""
+    if not data or set(data) != set(spec['plans']):
+        return False
+    rows = sorted(data.values(), key=lambda r:r.get('order', 0))
+    for i, row in enumerate(rows):
+        if row['phase'] == 'superseded' and i+1 < len(rows) and row['replaced_by'] == rows[i+1].get('sha'):
+            continue  # Traced through its reviewed cumulative correction, never a separate pass.
+        if row['phase'] != 'healthy' or row['receipt']['sha'] != row['sha']:
+            return False
+    return rows[-1]['sha'] == tip
+
+
+def inventory(root, previous=None):
+    path = root/'.git/tlc-flow.json'
+    require(path.resolve() == path and path.stat().st_nlink == 1, 'linked flow inventory')
+    spec = read_json(path)
+    require(set(spec) == {'repository', 'slots', 'max_pending', 'plans', 'open'}
+            and type(spec['open']) is bool and isinstance(spec['plans'], dict)
+            and re.fullmatch(r'[\w-]+/[\w.-]+', spec['repository'], re.ASCII)
+            and all(type(spec[k]) is int and spec[k] > 0 for k in ('slots', 'max_pending'))
+            and spec['slots'] <= read_json(root/'.tlc.json')['slots'], 'invalid TLC flow configuration')
+    if previous:
+        require(all(spec[k] == previous[k] for k in ('slots','max_pending','repository'))
+                and all(spec['plans'].get(k) == v for k,v in previous['plans'].items()),
+                'append only while the coordinator runs')
+    return spec
+
+
+def contracts(root, spec, data):
+    jobs, hosts, roots = {}, {}, [root]
+    for key, entry in spec['plans'].items():
+        require(set(entry) == {'checkout','needs'} and isinstance(entry['needs'], list)
+                and all(isinstance(k, str) for k in entry['needs']), 'invalid plan entry')
+        path = Path(entry['checkout'])
+        require(path.is_absolute() and path.resolve() == path
+                and all(path != p and path not in p.parents and p not in path.parents for p in roots),
+                'use distinct isolated ordinary checkouts')
+        roots.append(path)
+        host = hosts[key] = Delivery(path, key)
+        require(not (path/'.git/tlc-preview').exists(), 'preview-only checkout')
+        graph = digest((host.directory/'parallel.json').read_bytes())
+        require(key not in data or graph == data[key]['graph'], 'admitted graph changed: '+key)
+        require(host.profile == read_json(root/'.tlc.json'), 'inconsistent project policy: '+key)
+        jobs[key] = dict(needs=set(entry['needs']),
+                         graph=graph,
+                         writes={f.casefold() for front in host.fronts.values() for f in front['writes']},
+                         inputs={f.casefold() for f in host.plan['inputs']},
+                         cost=min(host.plan['capacity'], width(host.fronts)))
+        if jobs[key]['cost'] > spec['slots']:
+            jobs[key]['error'] = 'plan exceeds total author slots, review cut or capacity'
+    return jobs, hosts
+
+
+def ledger(root, spec):
+    path = root/'.git/tlc-flow-state.json'
+    require(path.resolve() == path and (not path.exists() or path.stat().st_nlink == 1), 'unsafe ledger')
+    data = read_json(path) if path.exists() else {}
+    require(all(spec['plans'].get(k) == r['contract'] and r['repository'] == spec['repository']
+                for k, r in data.items()), 'preserve admitted plan identities')
+    return path, data
+
+
+def inputs_for(key, jobs, data):
+    """Bind every shared input to the latest declared predecessor that wrote it."""
+    wanted = jobs[key]['inputs'] | jobs[key]['writes']
+    result = {}
+    before = dependencies(jobs)[key]
+    for name, row in sorted(data.items(), key=lambda x: x[1].get('order', 0)):
+        if name in before:
+            result.update({p: h for p, h in row['outputs'].items() if p.casefold() in wanted})
+    return result
+
+
+def finish(root, args):
+    with _lock(root/'.git/tlc-coordinator.lock'):
+        tip = pivot(root)
+        spec = inventory(root)
+        path, data = ledger(root, spec)
+        if args.confirm:
+            pending = [(k, r) for k, r in data.items() if r['phase'] == 'landed' and r['sha'] == tip]
+            require(len(pending) == 1, 'expected pending release on current pivot')
+            key, row = pending[0]
+            receipt = confirm(spec['repository'], tip, args.confirm)
+            require(pivot(root) == tip, 'pivot moved while reading receipt')
+            row.update(phase='healthy', receipt=receipt, confirmed_at=now())
+        else:
+            key = args.land
+            row = data[key]
+            jobs, hosts = contracts(root, spec, data)
+            host = hosts[key]
+            require(row['phase'] not in LANDED, 'already landed')
+            pending = [r for r in data.values() if r['phase'] == 'landed']
+            require(not pending or (args.replace_failed == tip and len(pending) == 1
+                                    and pending[0]['sha'] == tip and any(
+                                        data[p] == pending[0] for p in jobs[key]['needs'])),
+                    'confirm prior preview or explicitly supersede a failed release')
+            with _lock(host.root/'.git/tlc-coordinator.lock'):
+                sha = head(host.root)
+                execution = read_json(host.execution)
+                require(execution.get('applied') and execution.get('integration') and execution.get('reviews')
+                        and report(host)['phase'] == 'verified' and execution == read_json(host.execution)
+                        and head(host.root) == sha, 'require current integrated proofs and independent review')
+                require(execution['frozen']['graph'] == row['graph'], 'graph changed before review')
+                outputs = execution['integrated_files']
+                check_base(root, tip, inputs_for(key, jobs, data))
+                advance(root, host.root, sha, outputs, key)
+                for prior in pending:
+                    prior.update(phase='superseded', replaced_by=sha)
+                row.update(phase='landed', sha=sha, outputs=outputs, landed_at=now(),
+                           order=1+max((r.get('order',0) for r in data.values()), default=0))
+        store(path, data)
+        print(json.dumps(dict(plan=key, phase=row['phase'], sha=row['sha'])))
+
+
+def launch(host, hook, sha, required, graph, resume):
+    with _lock(host.root/'.git/tlc-coordinator.lock'):
+        check_base(host.root, sha, required)
+        require(digest((host.directory/'parallel.json').read_bytes()) == graph, 'graph changed before launch')
+        if resume:
+            host.launch(hook, resume=True)
+        else:
+            host.launch(hook)
+
+
+def reservations(running):
+    # Never infer spare slots from a submission. Accepted fronts cannot relaunch in this run.
+    used = 0
+    for host, future in running.values():
+        remaining = len(host.fronts)
+        if host.statefile.exists():
+            rows = read_json(host.statefile)['fronts']
+            remaining -= sum(rows.get(k, {}).get('status') == 'completed' for k in host.fronts)
+        used += min(host.plan['capacity'], width(host.fronts), remaining)
+    return used
+
+
+def follow(root, spec, hosts, data, tip, auto_land, observe):
+    """Use the exact same locked gates as explicit actions. No GitHub writes."""
+    if any(row['phase'] == 'landed' for row in data.values()):
+        if observe:
+            run_id = latest(spec['repository'], tip)
+            if run_id:
+                finish(root, argparse.Namespace(confirm=run_id))
+                return True
+        return False
+    if auto_land:
+        for key, row in data.items():
+            if row['phase'] != 'staged':
+                continue
+            try:
+                record = hosts[key].execution
+                if record.exists() and read_json(record).get('reviews'):
+                    finish(root, argparse.Namespace(confirm=None, land=key, replace_failed=None))
+                    return True
+            except ERRORS as exc:
+                print(f'{key} pending composition: {exc}', file=sys.stderr)
+    return False
+
+
+def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=False):
+    running, last, ready = {}, None, {}
+    next_read = 0
+    previous = inventory(root)
+    with _lock(root/'.git/tlc-flow.lock'), ThreadPoolExecutor(max_workers=previous['slots']) as pool:
+        while True:
+            with _lock(root/'.git/tlc-coordinator.lock'):
+                tip = pivot(root)
+                spec = inventory(root, previous)
+                previous = spec
+                path, data = ledger(root, spec)
+                jobs, hosts = contracts(root, spec, data)
+                changed = False
+                interrupted = None
+                resume = False
+                if retry:
+                    interrupted = data.pop(retry)
+                    require(interrupted['phase'] in ('admitted','partial'), 'retry only an interrupted run')
+                    git(root, 'merge-base', '--is-ancestor', interrupted['base'], tip)
+                    resume = hosts[retry].execution.exists()
+                for key, (_, future) in list(running.items()):
+                    if future.done():
+                        del running[key]
+                        if data[key]['phase'] not in LANDED:
+                            changed = True
+                            error = future.exception()
+                            data[key].update(phase='partial' if error else 'staged', stopped_at=now())
+                            if error:
+                                data[key]['error'] = str(error)[:240]
+                free = spec['slots'] - reservations(running)
+                if retry:
+                    jobs = {retry:jobs[retry], **jobs}
+                # Validate only potential admissions. Refill immediately on a failed preflight.
+                checked = set()
+                while True:
+                    chosen, blocked = select(jobs, data, free, spec['max_pending'], repair)
+                    candidates = set(chosen) - checked
+                    if not candidates:
+                        break
+                    for key in candidates:
+                        host = hosts[key]
+                        try:
+                            if not (key == retry and resume):
+                                require(not any(p.exists() for p in (host.execution, host.private, host.log,
+                                                                       host.statefile, host.receipts)),
+                                        'existing run, reconcile instead of resubmitting')
+                            check_base(host.root, tip, inputs_for(key, jobs, data))
+                            host.validate()
+                            require(len(host.fronts) <= host.profile['max_sessions'], 'session budget exceeded')
+                            require(hook or not any(f['depends_on'] for f in host.fronts.values()),
+                                    'trusted acceptance hook required')
+                        except ERRORS as exc:
+                            jobs[key]['error'] = str(exc)[:240]
+                        checked.add(key)
+                require(not retry or retry in chosen, 'retry blocked: '+str(blocked.get(retry)))
+                for key in jobs:
+                    if key not in data and not any(r not in ('insufficient host slots','preview backlog full')
+                                                  for r in blocked.get(key, [])):
+                        ready.setdefault(key, now())
+                    else:
+                        ready.pop(key, None)
+                for key in chosen:
+                    host = hosts[key]
+                    required = inputs_for(key, jobs, data)
+                    data[key] = dict(phase='admitted', repository=spec['repository'], base=tip, graph=jobs[key]['graph'],
+                                     contract=spec['plans'][key], ready_at=ready[key], admitted_at=now())
+                    if key == retry:
+                        data[key]['interruptions'] = interrupted.pop('interruptions', []) + [interrupted]
+                    store(path, data)
+                    running[key] = host, pool.submit(launch, host, hook, tip, required, jobs[key]['graph'],
+                                                     key == retry and resume)
+                retry = None
+                if repair in chosen:
+                    repair = None
+                if changed and not chosen:
+                    store(path, data)
+                event = dict(pivot=tip, admitted=chosen, blocked=blocked, free_before=free,
+                             phases={k:r['phase'] for k,r in data.items()})
+                if event != last:
+                    print(json.dumps(event), flush=True)
+                    last = event
+            if auto_land or observe:
+                poll = observe and time.monotonic() >= next_read and any(
+                    r['phase'] == 'landed' for r in data.values())
+                if poll:
+                    next_read = time.monotonic() + 30
+                try:
+                    if follow(root, spec, hosts, data, tip, auto_land, poll):
+                        continue
+                except ERRORS as exc:
+                    print(f'Preview still pending: {exc}', file=sys.stderr)
+            if running:
+                wait([f for _, f in running.values()], timeout=1, return_when=FIRST_COMPLETED)
+            elif spec['open']:
+                time.sleep(2)
+            elif not chosen:
+                return 0 if complete(tip, spec, data) else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--run', action='store_true')
+    action.add_argument('--land', metavar='PLAN')
+    action.add_argument('--confirm', metavar='GITHUB_RUN_ID')
+    action.add_argument('--status', action='store_true')
+    parser.add_argument('--accept', type=Path)
+    parser.add_argument('--auto-land', action='store_true', help='fast-forward reviewed local candidates')
+    parser.add_argument('--observe', action='store_true', help='read the latest GitHub deployment for the pivot')
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument('--retry', metavar='PLAN')
+    recovery.add_argument('--repair', metavar='PLAN')
+    parser.add_argument('--replace-failed', metavar='OLD_SHA')
+    args = parser.parse_args()
+    if (args.auto_land or args.observe) and not args.run:
+        parser.error('use --auto-land and --observe with --run')
+    if ((args.accept or args.retry or args.repair) and not args.run) or (args.replace_failed and not args.land):
+        parser.error('use --accept/--retry/--repair with --run or --replace-failed with --land')
+    root = Path.cwd().resolve()
+    try:
+        require((root/'.git').is_dir() and (root/'.git').resolve() == root/'.git'
+                and not (root/'.git/tlc-preview').exists(), 'ordinary coordinator checkout required')
+        if args.run:
+            return coordinate(root, args.accept, args.retry, args.repair, args.auto_land, args.observe)
+        if args.status:
+            spec = inventory(root)
+            _, data = ledger(root, spec)
+            tip = pivot(root)
+            done = complete(tip, spec, data)
+            print(json.dumps(dict(pivot=tip, confirmed=done, plans=data), indent=2))
+            return 0 if done else 1
+        finish(root, args)
+        return 0
+    except ERRORS as exc:
+        print(f'TLC flow stopped: {exc}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+    sys.exit(main())
