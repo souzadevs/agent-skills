@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -14,7 +15,7 @@ sys.path.insert(0, str(SCRIPTS))
 import autobuild
 import autogate
 from compose import store, read_json, compile_dir, checked_path
-from measure import measure, peak
+from measure import measure, peak, recorded_delay, slot_usage
 from tlc_session import inspect_files, now, snapshot
 
 
@@ -68,6 +69,8 @@ class Runtime(unittest.TestCase):
         for name in self.host.fronts[fid]['writes']:
             (folder/name).write_text('value = 7\n')
         emit('activity', front=fid)
+        if t == now():
+            time.sleep(0.02)  # Let the real clock advance before recording a fixture exit.
         return dict(instance='fixture-'+fid, pid=pid, source='codex-exec', delivery='controlled fixture',
                     start=t, process_end=emit('process_exit', front=fid, code=0),
                     exit_code=0, turn='completed', measurement='observer')
@@ -88,15 +91,69 @@ class Runtime(unittest.TestCase):
         self.host.integrate(proof, 'integrator')
         return read_json(self.host.execution)
 
+    def test_slot_seconds_include_failed_work_and_exclude_interruption(self):
+        def event(second, label, **fields):
+            return dict(at=f'2026-01-01T00:00:{second:02d}+00:00', label=label, **fields)
+        dispatch = dict(ids=['A'], capacity=dict(shared_budget=3, effective=2))
+        rows = [event(0, 'dispatch', **dispatch), event(1, 'start', front='A'),
+                event(4, 'process_exit', front='A'), event(5, 'failed', front='A'),
+                event(30, 'resume', ids=['A']), event(31, 'dispatch', **dispatch),
+                event(32, 'start', front='A'), event(34, 'process_exit', front='A'),
+                event(35, 'accepted', front='A')]
+        self.assertEqual(slot_usage(rows), dict(effective_slot_s=18, reserved_slot_s=9,
+                                                process_s=5, unreserved_slot_s=9))
+        self.assertIsNone(slot_usage(rows[:-2] + rows[-1:]))
+        self.assertIsNone(slot_usage([event(0, 'dispatch', ids=[], capacity=dict(shared_budget=1))]))
+
     def test_refill_and_receive_real_file(self):
         check = self.handoff()
         self.host.launch(check)
         self.assertEqual({'model.py'},set(self.observed['F003']))
         self.assertEqual({},self.observed['F002'])
-        self.assertEqual(2, measure(self.d)['metrics']['all']['sessions']['count'])
+        replay = measure(self.d)
+        self.assertEqual(2, replay['metrics']['all']['sessions']['count'])
+        self.assertEqual(replay['decisions'], len(replay['allocations']))
+        self.assertEqual(sum(row['maximum'] for row in replay['allocations']), 3)
+        refill, = [row for row in replay['allocations'] if 'F003' in row['ids']]
+        self.assertEqual(refill['running'], 1)
+        self.assertGreaterEqual(refill['release_to_decision_s']['F001'], 0)
         self.assertFalse((self.root/'model.py').exists())
         self.host.apply()
         self.assertEqual((self.root/'model.py').read_text(), 'value = 7\n')
+
+    def test_stopped_before_launch_keeps_reservations_without_inventing_process_time(self):
+        with patch.object(self.host, 'single', side_effect=ValueError('changed input')):
+            with self.assertRaisesRegex(ValueError, 'partial delivery'):
+                self.host.launch()
+        report = measure(self.d, partial=True)
+        self.assertEqual(sorted(report['failed_before_start']), sorted(self.host.fronts))
+        self.assertEqual(report['attempts'], 0)
+        self.assertIsNone(report['elapsed'])
+        self.assertIsNone(recorded_delay(self.d, report))
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            measure(self.d)
+
+    def test_mixed_prelaunch_failure_keeps_successful_receipts(self):
+        launch = self.host.single
+        def start(fid, number):
+            if fid == 'F003':
+                self.last.set()
+                raise ValueError('changed input')
+            return launch(fid, number)
+        with patch.object(self.host, 'single', start), self.assertRaisesRegex(ValueError, 'partial delivery'):
+            self.host.launch()
+        report = measure(self.d, partial=True)
+        self.assertEqual(report['failed_before_start'], ['F003'])
+        self.assertEqual(report['deliveries'], 2)
+        self.assertIsNone(recorded_delay(self.d, report))
+
+    def test_recorded_delay_requires_matching_accepted_receipts(self):
+        data = self.integrated()
+        report = measure(self.d)
+        self.assertGreaterEqual(recorded_delay(self.d, report), 0)
+        data['runs'][0]['instance'] = 'another run'
+        store(self.host.execution, data)
+        self.assertIsNone(recorded_delay(self.d, report))
 
     def test_ambiguous_release_refused(self):
         self.handoff()
@@ -145,8 +202,10 @@ class Runtime(unittest.TestCase):
             hits.append(job)
             if job == 'F003':
                 self.last.set()
-            emit('start', front=job, pid=771)
+            started = emit('start', front=job, pid=771)
             emit('id', front=job, instance='interrupted')
+            if started == now():
+                time.sleep(0.02)
             emit('process_exit', front=job, code=1, transient=reason)
             raise autobuild.TransientTurn(reason)
         return patch.object(autobuild, 'observe', first)
@@ -272,7 +331,16 @@ class Runtime(unittest.TestCase):
         (private/'other').write_text('out of scope')
         with self.assertRaisesRegex(ValueError,'wrong output'):
             inspect_files(private,{},f)
-        (private/'link').symlink_to(self.d/'checks.md')
+
+    def test_worker_symlink_rejected(self):
+        private = self.root/'worker'
+        private.mkdir()
+        try:
+            (private/'link').symlink_to(self.d/'checks.md')
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) == 1314:
+                self.skipTest('Windows user lacks the privilege to create a symbolic link')
+            raise
         with self.assertRaisesRegex(ValueError,'link'):
             snapshot(private)
 

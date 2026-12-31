@@ -2,11 +2,13 @@
 """Portable deterministic dispatcher tests; no workers or external services."""
 import copy
 import importlib.util
+from itertools import product
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name('dispatch.py')
@@ -39,6 +41,37 @@ def state(capacity=2):
 
 
 class DispatcherTests(unittest.TestCase):
+    def test_maximum_against_exhaustive_assignment_search(self):
+        ids = 'ABCD'
+        graph = plan([(fid, []) for fid in ids])
+        # Validate once. The graph never changes during this enumeration.
+        self.assertEqual(DISPATCH._plan_errors(graph), [])
+        cases = 0
+        with patch.object(DISPATCH, '_plan_errors', return_value=[]):
+            for allowed in product((None, *DISPATCH.POOLS), repeat=len(ids)):
+                options = [(None, p) if p else (None, *DISPATCH.POOLS) for p in allowed]
+                possibilities = {(a.count('subagent'), a.count('codex-exec')) for a in product(*options)}
+                for native, cli, budget in product(range(3), range(3), range(1, 5)):
+                    s = state(budget)
+                    s['pools']['subagent']['capacity'] = native
+                    s['pools']['codex-exec']['capacity'] = cli
+                    s['fronts'] = {k: dict(status='pending', pool=p) for k, p in zip(ids, allowed)}
+                    expected = max(x+y for x, y in possibilities if x <= native and y <= cli and x+y <= budget)
+                    result = DISPATCH.decide(graph, s)
+                    self.assertEqual(len(result['dispatch']), expected, (allowed, native, cli, budget))
+                    self.assertEqual(result['allocation']['maximum'], expected)
+                    cases += 1
+        self.assertEqual(cases, 2916)
+
+    def test_certificate_refuses_underfill_duplicate_wrong_pool_and_blocked_work(self):
+        graph, s = plan([('A', []), ('B', []), ('C', ['A'])]), state()
+        s['fronts']['B'] = dict(status='pending', pool='subagent')
+        s['pools']['codex-exec']['capacity'] = 1
+        a, b, c = [dict(front=k, pool='subagent') for k in 'ABC']
+        for invalid in ([a], [a, a], [a, dict(b, pool='codex-exec')], [a, c]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                DISPATCH.certify(graph, s, invalid)
+
     def test_same_graph_two_and_four_slots(self):
         graph = plan([(x, []) for x in ('A', 'B', 'C', 'D')])
         self.assertEqual(DISPATCH.decide(graph, state(2))['dispatch'], ['A', 'B'])

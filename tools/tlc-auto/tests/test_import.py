@@ -17,7 +17,7 @@ class ImportFiles(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)/'project'
+        self.root = Path(temp.name).resolve()/'project'  # Expand Windows short paths before testing drift.
         self.root.mkdir()
         self.private = self.root/'.git/tlc/test'
         (self.root/'old.py').write_bytes(b'original')

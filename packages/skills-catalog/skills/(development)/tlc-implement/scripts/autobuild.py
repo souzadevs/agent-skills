@@ -186,6 +186,12 @@ class Delivery:
             state, serial = tlc_recovery.resume(self, prepared)
         else:
             self.private.mkdir(mode=0o700, parents=True, exist_ok=False)
+            # Concurrent writers can race Windows path resolution while creating a shared parent.
+            staged = self.private/'staged'
+            staged.mkdir(mode=0o700)
+            for front in self.fronts.values():
+                for name in front['writes']:
+                    safe(staged, name).parent.mkdir(parents=True, exist_ok=True)
             self.receipts.mkdir()
             store(self.private/'base.json', self.base)
             self.accepted = {}

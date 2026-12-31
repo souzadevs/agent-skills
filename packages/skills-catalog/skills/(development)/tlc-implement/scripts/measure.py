@@ -34,6 +34,67 @@ def peak(intervals):
     return dict(count=len(highest), example=highest, seconds=round(seconds, 3))
 
 
+def slot_usage(rows):
+    """Integrate CLI slot-seconds over recorded plan time, including failed attempts."""
+    current, held = set(), set()
+    previous = ceiling = None
+    budget = reserved = processes = 0.0
+    for event in rows:
+        stamp = number(event['at'])
+        if previous is not None and event['label'] != 'resume':
+            seconds = stamp - previous
+            budget += seconds * ceiling
+            reserved += seconds * len(held)
+            processes += seconds * len(current)
+        previous = stamp
+        label = event['label']
+        if label == 'dispatch':
+            capacity = event['capacity']
+            ceiling = capacity.get('effective', capacity['shared_budget'])
+            held.update(event['ids'])
+        elif label == 'start':
+            if event['front'] in current:
+                return None
+            current.add(event['front'])
+        elif label == 'process_exit':
+            if event['front'] not in current:
+                return None
+            current.remove(event['front'])
+        elif label in ('accepted', 'failed'):
+            if event['front'] in current:
+                return None
+            held.remove(event['front'])
+        elif label == 'resume':
+            # No observation between runs. The next dispatch sets a new ceiling.
+            ceiling = 0
+        if ceiling is None or not current <= held or len(held) > ceiling:
+            return None
+    if held or current or not budget:
+        return None
+    return dict(effective_slot_s=round(budget, 6), reserved_slot_s=round(reserved, 6),
+                process_s=round(processes, 6), unreserved_slot_s=round(budget - reserved, 6))
+
+
+def recorded_delay(feature, report):
+    """Measure a declared handoff. This never verifies or promotes the candidate."""
+    if report['incomplete'] or not report['intervals']:
+        return None
+    try:
+        data = read_json(feature/'execution.json')
+        runs = {r['front']: r for r in data['runs']}
+        if len(runs) != len(data['runs']) or len(runs) != len(report['intervals']):
+            return None
+        for row in report['intervals']:
+            fid = row['front']
+            if runs[fid] != read_json(feature/'receipts'/(fid+'.json')) or not runs[fid]['accepted']:
+                return None
+        start = max(number(row['accepted']) for row in report['intervals'])
+        end = number(data['integration']['at'])
+        return round(end - start, 6) if end >= start else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+
+
 def measure(feature, partial=False):
     plan = read_json(feature/'parallel.json')
     fronts = {f['id']: f for f in plan['fronts']}
@@ -45,6 +106,7 @@ def measure(feature, partial=False):
     final = state['fronts']
     state['fronts'] = {}
     decisions = 0
+    allocations, released, before_start = [], {}, []
     expected = set()
     previous_at = None
     for e in rows:
@@ -52,6 +114,7 @@ def measure(feature, partial=False):
         require(previous_at is None or stamp >= previous_at, 'out of order timeline')
         previous_at = stamp
         if e['label'] == 'resume':
+            released.clear()  # An interruption is not scheduler latency.
             failed = {fid for fid, s in state['fronts'].items() if s['status'] == 'failed'}
             require(not active and not expected and not recovered and failed and sorted(failed) == e['ids'],
                     'invalid recovery boundary')
@@ -72,6 +135,10 @@ def measure(feature, partial=False):
             require(all(decision[name] == e[name] for name in ['ready', 'blocked', 'capacity'])
                     and decision['dispatch'] == e['ids'] and sorted(active) == e['active'],
                     'decision could not be reproduced')
+            allocations.append(dict(at=e['at'], **decision['allocation'], ids=e['ids'],
+                                    blocked=e['blocked'], running=len(active),
+                                    release_to_decision_s={k: round(stamp - t, 6) for k, t in released.items()}))
+            released.clear()
             expected.update(e['ids'])
             for fid in e['ids']:
                 reservations[fid] = e['at']
@@ -104,7 +171,12 @@ def measure(feature, partial=False):
             seen.add(e['instance'])
             state['fronts'][fid]['instance'] = e['instance']
         elif kind in ('accepted', 'failed'):
+            if partial and kind == 'failed' and fid in expected:
+                require(set(events[fid]) == {'failed'}, 'unexpected events before launch')
+                expected.remove(fid)
+                before_start.append(fid)
             active.remove(fid)
+            released[fid] = stamp
             if kind == 'accepted':
                 state['fronts'][fid]['status'] = 'completed'
             else:
@@ -148,10 +220,14 @@ def measure(feature, partial=False):
         metrics[role] = {name: peak([(r['front'], r[k], r[j]) for r in items if r[k] and r[j]])
                          for name, k, j in [('processes','start','end'),('sessions','identified','end'),
                                             ('activity_windows','first','last')]}
-    return dict(decisions=decisions, deliveries=len(results), metrics=metrics, retries=sorted(retries),
+    starts = [number(e['at']) for e in rows if e['label'] == 'start']
+    ends = [number(e['at']) for e in rows if e['label'] == 'process_exit']
+    return dict(decisions=decisions, allocations=allocations, slot_usage=slot_usage(rows),
+                failed_before_start=before_start,
+                incomplete=sorted(set(fronts) - {r['front'] for r in results}),
+                deliveries=len(results), metrics=metrics, retries=sorted(retries),
                 recoveries=recovered, attempts=sum(e['label'] == 'start' for e in rows),
-                elapsed=round(max(number(e['at']) for e in rows if e['label'] == 'process_exit')
-                              - min(number(e['at']) for e in rows if e['label'] == 'start'),3),
+                elapsed=round(max(ends) - min(starts), 3) if starts and len(starts) == len(ends) else None,
                 intervals=results)
 
 
@@ -161,7 +237,14 @@ if __name__ == '__main__':
             stream.reconfigure(encoding='utf-8', errors='replace')
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('directory', type=Path)
+    p.add_argument('--partial', action='store_true', help='diagnose a stopped run, exit 1 for unfinished fronts')
     try:
-        print(json.dumps(measure(p.parse_args().directory), indent=2))
+        args = p.parse_args()
+        result = measure(args.directory, partial=args.partial)
+        result['last_acceptance_to_recorded_integration_s'] = recorded_delay(args.directory, result)
+        print(json.dumps(result, indent=2))
+        if result['incomplete']:
+            sys.exit(1)
     except (ValueError, TypeError, KeyError, OSError) as exc:
-        sys.exit(f'measure: {exc}')
+        print(f'measure: {exc}', file=sys.stderr)
+        sys.exit(2)
