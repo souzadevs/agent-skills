@@ -1714,6 +1714,7 @@
         "references/checks.md",
         "references/delivery.md",
         "references/dispatch.md",
+        "references/flow.md",
         "references/memory.md",
         "references/parallel.md",
         "references/verify-screens.md",
@@ -1731,6 +1732,8 @@
         "scripts/fixtures/plan.md",
         "scripts/fixtures/proofs.md",
         "scripts/fixtures/verification.md",
+        "scripts/flow.py",
+        "scripts/hml_receipt.py",
         "scripts/lean_config.py",
         "scripts/lessons.py",
         "scripts/measure.py",
@@ -1746,8 +1749,8 @@
         "scripts/validate_verification.py"
       ],
       "author": "Tech Leads Club - github.com/tech-leads-club",
-      "version": "1.3.0",
-      "contentHash": "bd58ac37d5e130a4876ebabc18eff7e641b1bc8201f0811c53eae1e4057e9597"
+      "version": "1.4.0",
+      "contentHash": "590702ee1432b2b387e0b3ddd48fac15a31c4324c035eae0201ffd7c85bf6336"
     },
     {
       "name": "tlc-plan",
@@ -1769,8 +1772,8 @@
         "scripts/validate_plan.py"
       ],
       "author": "Tech Leads Club - github.com/tech-leads-club",
-      "version": "1.1.2",
-      "contentHash": "495f94333a1c478541f35daa33488e675493a51eedf3b41db1bad7fb6db3f6ad"
+      "version": "1.1.3",
+      "contentHash": "05ce9058bde335f8d3dcc5de19cb1631bb63edb0350e093422cb4252c2006cd9"
     },
     {
       "name": "tlc-prd",

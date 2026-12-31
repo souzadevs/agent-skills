@@ -10,6 +10,11 @@ Start from the real build request, plan.md and work.json. Run the steps below in
 
 ## Execute
 
+For plans admitted through [the shared flow](flow.md), launch and retry there only. In each
+plan checkout use the apply, integrated and verification steps below as soon as eligible.
+Only the coordinator can advance the common target. Keep one writer per path and one index per
+checkout. A detached artifact writer cannot finish a branch, push or deploy.
+
 From the project root, use python3 -B .agents/skills/tlc-implement/scripts/autobuild.py FEATURE with the options below. On Windows use py -3 -B instead of python3 -B for every invocation.
 
 - No option launches the queue for independent fronts. With handoffs supply --accept PATH. The host checks the local CLI, configured models, included-account login, limits and plan. It launches isolated authors, continuously refills vacancies and preserves independent work after a failure. It records model requests, real session IDs, timestamps, receipts and file digests. Report useful additional capacity from advice.trial_ceiling as an estimate only. Never wait for permission to use existing free slots or change a ceiling mid-run.

@@ -4,7 +4,7 @@ description: 'Automatically plan a normal product change, a feature request in P
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.1.2
+  version: 1.1.3
 ---
 
 # TLC Plan
@@ -117,13 +117,15 @@ cannot prove prose truthful or prove the real capacity available. Independent re
 
 ## Cut: how many plans
 
-Read every source completely, then decide how many plans it becomes. Default to one. Every one-way
-door in the source is then reviewed together, where the interactions between them are visible;
-split six ways, the same doors arrive in six batches and nobody sees the whole.
+Read the binding sources together. Review interacting one-way decisions together. Use one plan per
+independently releasable outcome. The automatic importer applies a whole plan. When A is usable
+and testable while B waits, give each its own feature folder, acceptance IDs and cumulative gates.
+Keep inseparable layers together. Avoid a plan or branch per agent, file or layer.
 
-Split only for a reason you can defend from evidence: a piece cannot land before another without
-breaking production, a piece waits on an answer only someone else can give, or a piece belongs to
-another team. Each piece is then its own feature folder with its own plan.
+Before admission, declare each predecessor whose reviewed output the next plan reads or replaces.
+Give shared files, migration order and other exclusive resources one owner at a time. Preserve the
+first owner's evidence at its SHA. Start the next writer only on the updated pivot with matching
+hashes. Leave unrelated plans runnable. Keep later discoveries in the same coordination inventory.
 
 Say when it is big, and what makes it big: one-way doors first, a migration among them, then the
 number of slices. Show the seams that exist - order constraints first, marked as the kind that

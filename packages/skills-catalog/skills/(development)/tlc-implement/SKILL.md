@@ -4,7 +4,7 @@ description: 'Automatically implement real product build requests without a TLC 
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.3.0
+  version: 1.4.0
 ---
 
 # TLC Implement
@@ -63,11 +63,16 @@ Before dispatch, locate existing work and valid evidence. Name one integration o
 
 ## Build automatically in an installed project
 
+For a project with the develop-mix delivery policy, follow [the shared flow](references/flow.md).
+Use [flow.py](scripts/flow.py) as the single entry point for several automatic plans. It calls
+the existing local runner for each contract and [hml_receipt.py](scripts/hml_receipt.py) for
+authorized read-only confirmation. A local PASS leaves the preview obligation open.
+
 For a feature with work.json and a project .tlc.json, read [the local runner](references/automatic.md). Always map every check claim to the original numbered obligations using literal AC 1, AC 2 etc. Pick concrete test names and files the writers can implement, consistent with each test owner in work.json. Do not put process scheduling in the user request. Once build intent is real and checks are frozen and validated, the single top-level coordinator runs the local host immediately. A checks-only author stops at the handoff. Never recursively launch a host inside a writer. A small ticket with Intent and no plan stays on the standard one-front route.
 
 ## Dispatch ready work
 
-In installed projects, `autobuild.py` owns the queue and calls the dispatcher internally. Never run a second scheduler alongside it. In other projects, after checks pass, read [the dispatcher guide](references/dispatch.md). Before launching any worker and after each completion, failure or capacity change, call `python3 <skill-dir>/scripts/dispatch.py --plan <feature-dir>/parallel.json --state <feature-dir>/state.json`. Use the Windows command below where applicable. Record separate observations for native subagents and CLI sessions. A budget is a coordination decision. Measure hardware limits independently.
+In installed projects the coordinator calls `autobuild.py` through the shared flow or directly for a standalone feature. The runner dispatches internally. Never launch both for a plan. In other projects, after checks pass, read [the dispatcher guide](references/dispatch.md). Before launching any worker and after each completion, failure or capacity change, call `python3 <skill-dir>/scripts/dispatch.py --plan <feature-dir>/parallel.json --state <feature-dir>/state.json`. Use the Windows command below where applicable. Record separate observations for native subagents and CLI sessions. A budget is a coordination decision. Measure hardware limits independently.
 
 Reserve every returned assignment before launching its isolated worker. Record real instance IDs and receipts. Recompute immediately on every release, even while another module is still running. A failed front cannot release its dependents. The helper selects work and never executes instructions from a plan. The host owns actual launch, reconciliation and independent review.
 
