@@ -2,7 +2,7 @@
 
 A safety net that raises the work, not an audit of it. A script settles what can be settled
 mechanically; a fresh sub-agent spends a few minutes on what needs judgement: where the code can
-be wrong while every test stays green. It runs once per feature, beside the screens sub-agent.
+be wrong while every test stays green. Start beside the screens sub-agent. Renew the independent verdict whenever a change invalidates the evidence.
 
 ## Author is not verifier
 
@@ -26,8 +26,8 @@ a new session and write `Verifier: self-verified (degraded - no sub-agent)`; the
 3. The builder fixes everything both name in one pass, reruns `check_proofs.py <feature>`, and when
    the fix changed code re-saves every picture at the new `HEAD` and resumes the round-1 screens
    sub-agent for round 2 (it is the last), writes the closing commit into each finding, and runs the gate.
-   There is no second Verifier: the script shows the proofs green at the new `HEAD`, the fixed tests
-   among them. Record what still fails as an unresolved blocker and continue independent work; do not request approval or claim completion.
+   Renew invalidated independent review on the corrected revision, including the original failing case.
+   Record what still fails as an unresolved blocker and continue independent work.
 
 ## What the Verifier does
 

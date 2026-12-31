@@ -4,7 +4,7 @@ description: 'Automatically implement real product build requests without a TLC 
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.2.0
+  version: 1.3.0
 ---
 
 # TLC Implement
@@ -55,6 +55,12 @@ parties, and other external actions require their own explicit authorization.
 Never bypass sandbox permissions, the included quota, or platform limits. Existing
 commit restrictions still apply. These limits are not TLC approval stages.
 
+## Deliver continuously
+
+Optimize for distinct requested outcomes integrated and independently verified per elapsed hour. For continuous preview, also track the outcomes confirmed on the running target. Protect acceptance, safety and resource budgets. More branches, sessions or busy time alone earn no credit.
+
+Before dispatch, locate existing work and valid evidence. Name one integration owner and the authorized base. Keep an atomic ticket together. Read [delivery and evidence](references/delivery.md) for parallel plans, continuous preview, estimates or performance claims. Integrate each eligible increment while unrelated work continues. Retain required isolation and reviews. Never infer publication authority.
+
 ## Build automatically in an installed project
 
 For a feature with work.json and a project .tlc.json, read [the local runner](references/automatic.md). Always map every check claim to the original numbered obligations using literal AC 1, AC 2 etc. Pick concrete test names and files the writers can implement, consistent with each test owner in work.json. Do not put process scheduling in the user request. Once build intent is real and checks are frozen and validated, the single top-level coordinator runs the local host immediately. A checks-only author stops at the handoff. Never recursively launch a host inside a writer. A small ticket with Intent and no plan stays on the standard one-front route.
@@ -81,7 +87,7 @@ These hold even if no reference file is read. Each one lives here; the reference
 4. Checks are fixed once `validate_checks.py` passes; a check may be appended when the walk or the
    Verifier finds a missing obligation. In the plan, `Landing`, `Surface` and the stored shape are
    additive; the path and `Changes underneath` are kept true in the commit that changes them.
-5. The Verifier is a fresh sub-agent, never the author, and it always runs, once per feature,
+5. The Verifier is an independent sub-agent. Obtain a current verdict for each feature,
    beside the screens sub-agent. `check_proofs.py` settles the mechanical part - every proof run
    and passing at `HEAD`, the build, the pictures, the walk - and the Verifier spends its time on
    judgement: it opens the test each check's proof selects and says whether that test would fail
@@ -186,7 +192,7 @@ launching new work. Only a current, independently verified delivery returns zero
 
 | When                                               | Command                                                                                                                                                   |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Before starting to build                           | `validate_checks.py <feature> --execute` - it also requires real `**Request**:` provenance or legacy `**Approved**:`, and runs the `Build:` line once: red before any change stops |
+| Before starting to build                           | `validate_checks.py <feature> --execute` requires real `**Request**:` provenance or legacy `**Approved**:`. A red baseline blocks affected work. Follow [checks.md](references/checks.md). |
 | Before each commit                                 | `check_commit.py --message "<msg>"` - it also prints what follows the last commit                                                                         |
 | Before dispatching the Verifier, and after the fix | `check_proofs.py <feature>`                                                                                                                               |
 | Before declaring done                              | `validate_verification.py <feature>`                                                                                                                      |

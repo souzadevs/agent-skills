@@ -4,7 +4,7 @@ description: 'Automatically plan a normal product change, a feature request in P
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.1.1
+  version: 1.1.2
 ---
 
 # TLC Plan
@@ -43,6 +43,14 @@ publication, deploy, destructive operations, payments, messages or data sent to 
 parties, and other external actions require their own explicit authorization.
 Never bypass sandbox permissions, the included quota, or platform limits. Existing
 commit restrictions still apply. These limits are not TLC approval stages.
+
+## Size work for integration
+
+Start from existing code, decisions, prior attempts and the authorized base. Reuse valid plans and proofs. Preserve original IDs, acceptance and visual references. Check the decisive premise against a source and a plausible counterexample. Keep observations, hypotheses, targets and forecasts distinct. Give time or staffing estimates only with assumptions, comparable evidence and uncertainty. When challenged, explain the specific error or new evidence before revising a conclusion. Withdraw unsupported precision.
+
+Use the smallest independently verifiable outcome. Size and risk are separate. An atomic ticket can use the documented single-front path. A feature keeps one accountable owner across layers with independent verification. For an epic, prepare the next independent increments while current ones run. Give each separately releasable increment its own plan when the runner applies whole plans. Split only where the extra handoff buys useful overlap. Preserve required QA, write ownership, dependency and migration constraints.
+
+Name the integration owner, target and baseline before parallel work. If continuous preview is requested, make a working delivery path the first dependency, including authorization, candidate checks, serialized deployment, smoke and recovery. Track any missing capability in the existing plan. Continue safe independent work without accumulating a backlog of unlanded changes.
 
 ## Parallel flow customization
 
