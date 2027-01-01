@@ -19,6 +19,7 @@ from parallel_plan import _overlap
 from status import report
 from tlc_import import _lock
 from tlc_session import now, safe
+from validate_verification import strip_fences
 
 LANDED = ('landed', 'healthy', 'superseded')
 DEFAULT_MAX_PENDING = 3
@@ -118,15 +119,45 @@ def check_base(root, sha, inputs):
         require(digest(safe(root, path).read_bytes()) == expected, 'reviewed output drift: '+path)
 
 
-def advance(root, source, sha, outputs, key):
+def tooling_manifest(root, old, source, sha, key, release):
+    """Match a separately reviewed coordinator upgrade byte-for-byte. No author paths change."""
+    require(re.fullmatch(r'[a-f0-9]{40}\.\.[a-f0-9]{40}', release),
+            'expected full tooling base and release SHAs')
+    base, version = release.split('..')
+    runner = Path(__file__).resolve()
+    installed = runner.parents[4]
+    require(runner == installed/'.agents/skills/tlc-implement/scripts/flow.py'
+            and installed not in (root, source) and head(installed) == version
+            and not git(installed, 'status', '--porcelain'),
+            'use a separate clean checkout of the reviewed TLC runner')
+    report_file = source/'.specs/features'/key/'verification.md'
+    lines = strip_fences(report_file.read_text(encoding='utf-8'))
+    require([line.strip() for line in lines if line.strip().startswith('**TLC**:')] == ['**TLC**: '+release],
+            'independent review must identify the exact tooling range')
+    git(installed, 'merge-base', '--is-ancestor', base, version)
+    git(root, 'merge-base', '--is-ancestor', base, old)
+    paths = set(git(installed, 'diff', '--no-renames', '--name-only', '-z', base, version).split('\0')) - {''}
+    require('.agents/skills/tlc-implement/scripts/flow.py' in paths and all(
+        name == 'AGENTS.md' or name.startswith('.agents/skills/tlc-implement/') for name in paths),
+        'tooling release must contain only coordinator policy and TLC implementation files')
+    for local, reviewed in ((old, base), (sha, version)):
+        for part in ('AGENTS.md', '.agents/skills/tlc-implement'):
+            require(git(root, 'ls-tree', local, '--', part) == git(installed, 'ls-tree', reviewed, '--', part),
+                    'tooling tree or policy differs from the reviewed upgrade')
+    return paths
+
+
+def advance(root, source, sha, outputs, key, tooling=None):
     """Fast-forward a reviewed local candidate. Diverged candidates need recomposition and review."""
     old = pivot(root)
     require(sha != old and head(source) == sha and outputs, 'expected a distinct reviewed candidate')
     require(not git(root, 'status', '--porcelain'), 'preserve local pivot changes')
     git(root, 'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', str(source), sha)
     git(root, 'merge-base', '--is-ancestor', old, sha)
+    extra = tooling_manifest(root, old, source, sha, key, tooling) if tooling else set()
     changed = git(root, 'diff', '--no-renames', '--name-only', '-z', old, sha).split('\0')
-    require(all(not name or name in outputs or name.startswith('.specs/features/'+key+'/') for name in changed),
+    require(all(not name or name in outputs or name in extra
+                or name.startswith('.specs/features/'+key+'/') for name in changed),
             'unexpected paths outside reviewed increment')
     require(not git(source, 'status', '--porcelain', '--', *outputs), 'uncommitted reviewed output')
     git(source, 'ls-files', '--error-unmatch', '--', *outputs)
@@ -324,7 +355,10 @@ def finish(root, args):
                 check_reviews(host.root, execution['reviews'], sha)
                 outputs = execution['integrated_files']
                 check_base(root, tip, inputs_for(key, jobs, data))
-                advance(root, host.root, sha, outputs, key)
+                tooling = getattr(args, 'with_tlc', None)
+                advance(root, host.root, sha, outputs, key, tooling)
+                if tooling:
+                    row['tooling_range'] = tooling
                 for prior in pending:
                     prior.update(phase='superseded', replaced_by=sha)
                     if defer is not None:
@@ -488,6 +522,8 @@ def main():
                         help='additional contract or resource dependency (repeatable)')
     parser.add_argument('--dry-run', action='store_true', help='preview registration without writing it')
     parser.add_argument('--repair-of', metavar='PLAN', help='register a repair of the current pending plan')
+    parser.add_argument('--with-tlc', metavar='BASE..RELEASE',
+                        help='include an explicitly reviewed coordinator upgrade during manual landing')
     parser.add_argument('--accept', type=Path)
     parser.add_argument('--auto-land', action='store_true', help='fast-forward reviewed local candidates')
     parser.add_argument('--observe', action='store_true', help='read the latest GitHub deployment for the pivot')
@@ -503,6 +539,8 @@ def main():
         parser.error('use --needs, --repair-of and --dry-run with --enqueue')
     if args.defer_preview is not None and not args.land:
         parser.error('use --defer-preview only with --land')
+    if args.with_tlc is not None and (not args.land or not args.with_tlc):
+        parser.error('use --with-tlc BASE..RELEASE only with --land')
     if (args.auto_land or args.observe) and not args.run:
         parser.error('use --auto-land and --observe with --run')
     if ((args.accept or args.retry or args.repair) and not args.run) or (args.replace_failed and not args.land):

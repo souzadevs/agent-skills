@@ -313,6 +313,49 @@ class Landing(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'review'):
                 flow.check_reviews(self.source, [row], self.head)
 
+    def test_coordinator_can_include_only_the_reviewed_runner_and_exact_policy(self):
+        policy = Path('AGENTS.md')
+        runner = Path('.agents/skills/tlc-implement/scripts/flow.py')
+        (self.root/runner).parent.mkdir(parents=True)
+        for path in (policy, runner):
+            (self.root/path).write_bytes(b'old')
+        self.git(self.root, 'add', '.')
+        self.git(self.root, 'commit', '-qm', 'original tool')
+        base = flow.head(self.root)
+        approved = self.root.parent/'upgrade'
+        self.git(self.root, 'clone', '-q', str(self.root), str(approved))
+        for path in (policy, runner):
+            (approved/path).write_bytes(b'new')
+        self.git(approved, 'commit', '-qam', 'reviewed tooling only')
+        release = base+'..'+flow.head(approved)
+        self.git(self.source, 'fetch', '-q', str(approved), flow.head(approved))
+        self.git(self.source, 'switch', '-q', '--detach', 'FETCH_HEAD')
+        candidate = self.commit(self.source, 'first')
+        with self.assertRaisesRegex(ValueError, 'outside reviewed'):
+            flow.advance(self.root, self.source, candidate, self.outputs, 'A')
+        report = self.source/'.specs/features/A/verification.md'
+        report.parent.mkdir(parents=True)
+        report.write_text('not reviewed', encoding='utf-8')
+        with patch.object(flow, '__file__', str(approved/runner)):
+            with self.assertRaisesRegex(ValueError, 'review'):
+                flow.advance(self.root, self.source, candidate, self.outputs, 'A', release)
+            for example in ('```\n**TLC**: '+release+'\n```', '**TLC**: other\n**TLC**: '+release):
+                report.write_text(example, encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'review'):
+                    flow.tooling_manifest(self.root, base, self.source, candidate, 'A', release)
+            report.write_text('**TLC**: '+release+'\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'runner'):
+                flow.advance(self.root, self.source, candidate, self.outputs, 'A', base+'..'+candidate)
+            (self.source/policy).write_bytes(b'unreviewed')
+            self.git(self.source, 'commit', '-qam', 'policy changed')
+            with self.assertRaisesRegex(ValueError, 'tooling'):
+                flow.advance(self.root, self.source, flow.head(self.source), self.outputs, 'A', release)
+            self.assertEqual(flow.head(self.root), base)
+            self.git(self.source, 'switch', '-q', '--detach', candidate)
+            flow.advance(self.root, self.source, candidate, self.outputs, 'A', release)
+        self.assertEqual(flow.head(self.root), candidate)
+        self.assertEqual((self.root/runner).read_bytes(), b'new')
+
     def test_local_continuation_requires_explicit_tip_and_keeps_preview_unconfirmed(self):
         previous = flow.head(self.root)
         spec = dict(repository='org/project', plans={'prior':{}, 'next':{}})
