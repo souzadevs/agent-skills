@@ -1,6 +1,6 @@
 # Agent Skills
 
-> 97 packaged instruction sets that extend AI coding agents with reviewed workflows and domain expertise. Each skill is a Markdown file plus optional scripts, templates and reference docs, installable into 19 agents including Cursor, Claude Code, GitHub Copilot, Windsurf and Cline.
+> 98 packaged instruction sets that extend AI coding agents with reviewed workflows and domain expertise. Each skill is a Markdown file plus optional scripts, templates and reference docs, installable into 19 agents including Cursor, Claude Code, GitHub Copilot, Windsurf and Cline.
 
 Install any skill with `npx @tech-leads-club/agent-skills install --skill <id>`. Add `--agent <id>` to target one agent, or `--global` to install for every project. Source: https://github.com/tech-leads-club/agent-skills
 
@@ -16,7 +16,7 @@ Install any skill with `npx @tech-leads-club/agent-skills install --skill <id>`.
 - [Learning & Growth](https://agent-skills.techleads.club/categories/learning/): 1 skill. Skills for deliberate learning, skill development, and knowledge retention during AI-assisted work
 - [Monitoring](https://agent-skills.techleads.club/categories/monitoring/): 1 skill. Skills for observability, logging, and system monitoring
 - [Performance](https://agent-skills.techleads.club/categories/performance/): 4 skills. Skills for web performance optimization, audits, and monitoring
-- [Quality](https://agent-skills.techleads.club/categories/quality/): 7 skills. Skills for code quality, testing, and best practices
+- [Quality](https://agent-skills.techleads.club/categories/quality/): 8 skills. Skills for code quality, testing, and best practices
 - [Security](https://agent-skills.techleads.club/categories/security/): 3 skills. Skills for security analysis, vulnerability detection, and secure coding
 - [Tooling](https://agent-skills.techleads.club/categories/tooling/): 8 skills. Skills for tooling and utilities
 - [Web Automation](https://agent-skills.techleads.club/categories/web-automation/): 2 skills. Skills for browser automation and web testing
@@ -108,6 +108,7 @@ Install any skill with `npx @tech-leads-club/agent-skills install --skill <id>`.
 - [React Composition Patterns](https://agent-skills.techleads.club/skills/react-composition-patterns/): React composition patterns that scale
 - [React Native Expert](https://agent-skills.techleads.club/skills/react-native-expert/): Senior React Native and Expo engineer for building production-ready cross-platform mobile apps
 - [RFC Creator](https://agent-skills.techleads.club/skills/create-rfc/): Creates structured Request for Comments (RFC) documents for proposing and deciding on significant changes
+- [Rotex engineering review](https://agent-skills.techleads.club/skills/rotex-engineering-review/): Reviews Rotex engineering risks in plans, implementation and integrated changes
 - [Run Nx Generator](https://agent-skills.techleads.club/skills/nx-generate/): Generate code using Nx generators — scaffold projects, libraries, features, or run workspace-specific generators with proper discovery, validation, and verification
 - [Sales Motion Design](https://agent-skills.techleads.club/skills/sales-motion-design/): When the user wants to choose between PLG and sales-led, design a sales motion, optimize time-to-first-value, or build a value-before-purchase experience. Also
 - [Security Best Practices](https://agent-skills.techleads.club/skills/security-best-practices/): Perform language and framework specific security best-practice reviews and suggest improvements
