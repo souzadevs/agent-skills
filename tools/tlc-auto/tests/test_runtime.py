@@ -61,6 +61,9 @@ class Runtime(unittest.TestCase):
         emit('id', front=fid, instance='fixture-'+fid)
         if fid in ['F001','F002']:
             self.first.wait()
+        # Windows may timestamp A's exit and B's start at the same clock tick.
+        # Measure a real interval after both arrived, even when A started earlier.
+        overlap_start = now() if fid == 'F001' else t
         if fid == 'F002':
             self.assertTrue(self.last.wait(5))
         if fid == 'F003':
@@ -69,7 +72,7 @@ class Runtime(unittest.TestCase):
         for name in self.host.fronts[fid]['writes']:
             (folder/name).write_text('value = 7\n')
         emit('activity', front=fid)
-        if t == now():
+        if overlap_start == now():
             time.sleep(0.02)  # Let the real clock advance before recording a fixture exit.
         return dict(instance='fixture-'+fid, pid=pid, source='codex-exec', delivery='controlled fixture',
                     start=t, process_end=emit('process_exit', front=fid, code=0),
