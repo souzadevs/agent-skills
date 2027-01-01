@@ -27,6 +27,33 @@ def job(file, needs=(), cost=1):
 
 
 class Admission(unittest.TestCase):
+    def test_inferred_dependencies_skip_independent_plans_and_keep_explicit_contracts(self):
+        jobs = dict(A=job('shared/a'), B=job('other', ['A']), C=job('docs'),
+                    D=job('shared/a'))
+        jobs['D']['inputs'].add('other')
+        self.assertEqual(flow.predecessors(jobs, 'D', ['C']), ['B', 'C'])
+        self.assertEqual(flow.predecessors(jobs, 'D', []), ['B'])
+        jobs['D']['needs'] = {'B'}
+        jobs['E'] = job('result')
+        jobs['E']['inputs'].add('shared/a')
+        self.assertEqual(flow.predecessors(jobs, 'E', []), ['D'])
+        jobs['E']['inputs'] = {'unrelated'}
+        jobs['A']['inputs'] = {'unrelated'}
+        self.assertEqual(flow.predecessors(jobs, 'E', []), [])
+        jobs['A']['inputs'].add('result/nested')
+        self.assertEqual(flow.predecessors(jobs, 'E', []), ['A'])
+        for bad in ['E', 'missing']:
+            with self.assertRaises(ValueError):
+                flow.predecessors(jobs, 'E', [bad])
+
+    def test_default_window_refills_after_confirmation_and_respects_slots(self):
+        jobs = {key:job(key, cost=2) for key in 'ABCD'}
+        data = {key:dict(phase=phase) for key,phase in zip('ABC', ('landed','staged','admitted'))}
+        self.assertEqual(flow.select(jobs, data, 6, 3)[0], [])
+        data['A']['phase'] = 'healthy'
+        self.assertEqual(flow.select(jobs, data, 1, 3)[0], [])
+        self.assertEqual(flow.select(jobs, data, 2, 3)[0], ['D'])
+
     def test_chain_reserves_one_slot_and_fork_reserves_two(self):
         graph = dict(C=dict(depends_on=['B']), B=dict(depends_on=['A']), A=dict(depends_on=[]))
         self.assertEqual(flow.width(graph), 1)
@@ -244,6 +271,80 @@ class Landing(unittest.TestCase):
         self.assertTrue(flow.complete(initial, spec, data))
         self.assertFalse(flow.complete(self.head, spec, data))
         self.assertFalse(flow.complete(initial, dict(plans=dict(A={}, B={})), data))
+
+    def test_enqueue_preview_and_bad_input_do_not_mutate_private_files(self):
+        policy = dict(slots=4, max_sessions=6, timeout=12,
+                      reason='Two isolated writers and two independent test sessions.')
+        store(self.root/'.tlc.json', policy)
+        self.git(self.root, 'add', '.tlc.json')
+        self.git(self.root, 'commit', '-qm', 'policy')
+        path = self.root/'.git/tlc-flow.json'
+        store(path, dict(slots=4, repository='org/project', max_pending=1, plans={}, open=False))
+        original = path.read_bytes()
+        name = 'demo'
+        checkout = self.root.parent/name
+        self.git(self.root, 'clone', '-q', str(self.root), str(checkout))
+        d = checkout/'.specs/features'/name
+        d.mkdir(parents=True)
+        for doc in ('plan.md', 'checks.md'):
+            shutil.copyfile(SKILLS/'tlc-implement/scripts/fixtures'/doc, d/doc)
+        parts = [dict(module='order', file=role+'.py', role=role, size='normal',
+                      job='Implement order and retry tests.', split=policy['reason'],
+                      ac=list(range(1,8))) for role in ('build','test')]
+        store(d/'work.json', dict(contract='Shared order state and retry cases.', inputs=[], parts=parts))
+        store(d/'parallel.json', compile_dir(d))
+        result = flow.enqueue(self.root, name, checkout, dry_run=True)
+        self.assertEqual((result['needs'],result['max_pending']), ([],1))
+        with self.assertRaises(ValueError):
+            flow.enqueue(self.root, name, checkout, ['missing'])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse((self.root/'.git/tlc-flow-state.json').exists())
+        flow.enqueue(self.root, name, checkout)
+        self.assertEqual(flow.inventory(self.root)['max_pending'], 1)
+        with self.assertRaisesRegex(ValueError, 'already'):
+            flow.enqueue(self.root, name, checkout)
+
+    def test_stale_review_must_be_renewed_after_another_plan_lands(self):
+        tip = flow.head(self.root)
+        legacy = dict(delivery='Reviewed integrated behavior, checks and independent examples at '+tip[:8])
+        flow.check_reviews(self.root, [legacy], tip)
+        flow.check_reviews(self.root, [dict(revision=tip)], tip)
+        for row in (legacy, dict(revision=tip), dict(delivery='no revision')):
+            with self.assertRaisesRegex(ValueError, 'review'):
+                flow.check_reviews(self.source, [row], self.head)
+
+    def test_local_continuation_requires_explicit_tip_and_keeps_preview_unconfirmed(self):
+        previous = flow.head(self.root)
+        spec = dict(repository='org/project', plans={'prior':{}, 'next':{}})
+        ledger = {key:dict(contract={}, graph='frozen', repository=spec['repository'],
+                           phase='staged') for key in spec['plans']}
+        ledger['prior'].update(phase='landed', order=1, sha=previous, outputs={})
+        path = self.root/'.git/tlc-flow-state.json'
+        store(path, ledger)
+        execution = self.source/'.git/execution.json'
+        store(execution, dict(applied=True, integration=True, frozen=dict(graph='frozen'),
+                              reviews=[dict(revision=self.head)], integrated_files=self.outputs))
+        host = SimpleNamespace(root=self.source, execution=execution)
+        jobs = dict(prior=job('prior.rs'), next=job('orders.rs'))
+        args = SimpleNamespace(land='next', confirm=None, replace_failed=None, defer_preview=None)
+        with patch.object(flow, 'inventory', return_value=spec), \
+             patch.object(flow, 'contracts', return_value=(jobs, {'next':host})), \
+             patch.object(flow, 'report', return_value={'phase':'verified'}):
+            for wrong in (None, '0'*40):
+                args.defer_preview = wrong
+                with self.assertRaises(ValueError):
+                    flow.finish(self.root, args)
+                self.assertEqual(read_json(path), ledger)
+                self.assertEqual(flow.head(self.root), previous)
+            args.defer_preview = previous
+            flow.finish(self.root, args)
+        history = read_json(path)
+        self.assertEqual(flow.head(self.root), self.head)
+        self.assertEqual(history['prior']['supersession'], 'preview-deferred')
+        self.assertEqual(history['prior']['replaced_by'], self.head)
+        self.assertEqual(history['next']['phase'], 'landed')
+        self.assertFalse(any('receipt' in row for row in history.values()))
+        self.assertFalse(flow.complete(self.head, spec, history))
 
     def test_real_queue_overlaps_disjoint_plans_and_keeps_failure_isolated(self):
         policy = dict(slots=4, max_sessions=6, timeout=12,

@@ -55,7 +55,7 @@ class Delivery:
                 print(stamp, label, details.get('front', details.get('ids')), flush=True)
             return stamp
 
-    def validate(self):
+    def validate(self, pending_inputs=()):
         import validate_checks
         import validate_plan
         issues = validate_plan.check_file(str(self.directory/'plan.md'))[0]
@@ -71,7 +71,10 @@ class Delivery:
         paths = set(self.plan['inputs']) | {n for f in self.fronts.values() for n in f['writes']}
         for n in sorted(paths):
             path = safe(self.root, n)
-            require(path.is_file() or n not in self.plan['inputs'], f'unknown input {n}')
+            # Only queue registration may reference an output that has yet to land.
+            # Dispatch and the author runner always repeat this with no exemptions.
+            require(path.is_file() or n not in self.plan['inputs']
+                    or (not path.exists() and n.casefold() in pending_inputs), f'unknown input {n}')
             self.base[n] = digest(path.read_bytes()) if path.is_file() else None
 
     def single(self, fid, number):

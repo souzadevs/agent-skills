@@ -21,6 +21,7 @@ from tlc_import import _lock
 from tlc_session import now, safe
 
 LANDED = ('landed', 'healthy', 'superseded')
+DEFAULT_MAX_PENDING = 3
 ERRORS = (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError,
           subprocess.SubprocessError, zipfile.BadZipFile)
 
@@ -152,6 +153,8 @@ def inventory(root, previous=None):
     path = root/'.git/tlc-flow.json'
     require(path.resolve() == path and path.stat().st_nlink == 1, 'linked flow inventory')
     spec = read_json(path)
+    require(isinstance(spec, dict), 'invalid TLC flow configuration')
+    spec.setdefault('max_pending', DEFAULT_MAX_PENDING)
     require(set(spec) == {'repository', 'slots', 'max_pending', 'plans', 'open'}
             and type(spec['open']) is bool and isinstance(spec['plans'], dict)
             and re.fullmatch(r'[\w-]+/[\w.-]+', spec['repository'], re.ASCII)
@@ -198,6 +201,78 @@ def ledger(root, spec):
     return path, data
 
 
+def predecessors(jobs, key, needs):
+    """Order conflicting work by registration. Two readers can share a file."""
+    explicit = set(needs)
+    require(key not in explicit and explicit <= jobs.keys(), 'unknown or self dependency')
+    before = dependencies(jobs)
+    current = jobs[key]
+    required = explicit.copy()
+    for name, prior in jobs.items():
+        if name == key:
+            continue
+        if (any(_overlap(a, b) for a in current['writes'] for b in prior['writes'] | prior['inputs'])
+                or any(_overlap(a, b) for a in current['inputs'] for b in prior['writes'])):
+            required.add(name)
+    # Keep explicit edges (including direct repairs) even when transitively implied.
+    covered = set().union(*(before[name] for name in required))
+    return sorted(explicit | (required - covered))
+
+
+def check_session(host, resume=False):
+    if not resume:
+        require(not any(p.exists() for p in (host.execution, host.private, host.log,
+                                             host.statefile, host.receipts)),
+                'existing run, reconcile instead of resubmitting')
+    require(len(host.fronts) <= host.profile['max_sessions'], 'session budget exceeded')
+
+
+def enqueue(root, key, checkout, needs=(), dry_run=False, repair_of=None):
+    """Append a prepared contract to the existing coordinator. Never start authors here."""
+    with _lock(root/'.git/tlc-coordinator.lock'):
+        tip = pivot(root)
+        spec = inventory(root)
+        _, data = ledger(root, spec)
+        require(key not in spec['plans'], 'plan already registered: '+key)
+        entry = dict(checkout=str(checkout), needs=[])
+        spec['plans'][key] = entry
+        jobs, hosts = contracts(root, spec, data)
+        job = jobs[key]
+        require('error' not in job, job.get('error'))
+        explicit = set(needs)
+        if repair_of is not None:
+            target = data.get(repair_of, {})
+            require(target.get('phase') == 'landed' and target['sha'] == tip,
+                    'repair must target the release pending on the pivot')
+            explicit.add(repair_of)
+        entry['needs'] = predecessors(jobs, key, explicit)
+        job['needs'] = set(entry['needs'])
+        ancestors = dependencies(jobs)[key]
+        waiting = {name for name in ancestors if data.get(name, {}).get('phase') not in LANDED}
+        require(repair_of is None or not waiting,
+                'repair blocked: reconcile pending work first: '+', '.join(sorted(waiting)))
+        pending_inputs = {path for name in waiting for path in jobs[name]['writes']}
+        host = hosts[key]
+        check_session(host)
+        check_base(host.root, tip, {})
+        host.validate(pending_inputs=pending_inputs)
+        require(pivot(root) == tip, 'pivot changed during registration')
+        if not dry_run:
+            store(root/'.git/tlc-flow.json', spec)
+        return dict(plan=key, pivot=tip, needs=entry['needs'], cost=job['cost'],
+                    max_pending=spec['max_pending'], dry_run=dry_run)
+
+
+def check_reviews(root, reviews, sha):
+    """A recomposed candidate needs its own review, even when the files look identical."""
+    for review in reviews:
+        # Older record_review.py wrote only a short Git ID at the end of delivery.
+        revision = review.get('revision', review.get('delivery', '').rsplit(' ', 1)[-1])
+        require(re.fullmatch(r'[0-9a-f]{4,64}', revision) and sha.startswith(revision)
+                and git(root, 'rev-parse', '--verify', revision+'^{commit}') == sha,
+                'renew independent review on the current candidate')
+
+
 def inputs_for(key, jobs, data):
     """Bind every shared input to the latest declared predecessor that wrote it."""
     wanted = jobs[key]['inputs'] | jobs[key]['writes']
@@ -228,9 +303,16 @@ def finish(root, args):
             host = hosts[key]
             require(row['phase'] not in LANDED, 'already landed')
             pending = [r for r in data.values() if r['phase'] == 'landed']
-            require(not pending or (args.replace_failed == tip and len(pending) == 1
-                                    and pending[0]['sha'] == tip and any(
-                                        data[p] == pending[0] for p in jobs[key]['needs'])),
+            defer = getattr(args, 'defer_preview', None)
+            if defer is not None or args.replace_failed:
+                require(len(pending) == 1 and pending[0]['sha'] == tip,
+                        'no pending release at current pivot')
+            if defer is not None:
+                require(defer == tip and not args.replace_failed and row['phase'] == 'staged',
+                        'development continuation requires the exact pending SHA and a staged plan')
+            elif pending:
+                require(args.replace_failed == tip and any(
+                    data[p] == pending[0] for p in jobs[key]['needs']),
                     'confirm prior preview or explicitly supersede a failed release')
             with _lock(host.root/'.git/tlc-coordinator.lock'):
                 sha = head(host.root)
@@ -239,11 +321,14 @@ def finish(root, args):
                         and report(host)['phase'] == 'verified' and execution == read_json(host.execution)
                         and head(host.root) == sha, 'require current integrated proofs and independent review')
                 require(execution['frozen']['graph'] == row['graph'], 'graph changed before review')
+                check_reviews(host.root, execution['reviews'], sha)
                 outputs = execution['integrated_files']
                 check_base(root, tip, inputs_for(key, jobs, data))
                 advance(root, host.root, sha, outputs, key)
                 for prior in pending:
                     prior.update(phase='superseded', replaced_by=sha)
+                    if defer is not None:
+                        prior['supersession'] = 'preview-deferred'
                 row.update(phase='landed', sha=sha, outputs=outputs, landed_at=now(),
                            order=1+max((r.get('order',0) for r in data.values()), default=0))
         store(path, data)
@@ -337,13 +422,9 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                     for key in candidates:
                         host = hosts[key]
                         try:
-                            if not (key == retry and resume):
-                                require(not any(p.exists() for p in (host.execution, host.private, host.log,
-                                                                       host.statefile, host.receipts)),
-                                        'existing run, reconcile instead of resubmitting')
+                            check_session(host, key == retry and resume)
                             check_base(host.root, tip, inputs_for(key, jobs, data))
                             host.validate()
-                            require(len(host.fronts) <= host.profile['max_sessions'], 'session budget exceeded')
                             require(hook or not any(f['depends_on'] for f in host.fronts.values()),
                                     'trusted acceptance hook required')
                         except ERRORS as exc:
@@ -401,14 +482,27 @@ def main():
     action.add_argument('--land', metavar='PLAN')
     action.add_argument('--confirm', metavar='GITHUB_RUN_ID')
     action.add_argument('--status', action='store_true')
+    action.add_argument('--enqueue', nargs=2, metavar=('PLAN', 'CHECKOUT'),
+                        help='register an isolated plan in the shared window without launching it')
+    parser.add_argument('--needs', action='append', default=[], metavar='PLAN',
+                        help='additional contract or resource dependency (repeatable)')
+    parser.add_argument('--dry-run', action='store_true', help='preview registration without writing it')
+    parser.add_argument('--repair-of', metavar='PLAN', help='register a repair of the current pending plan')
     parser.add_argument('--accept', type=Path)
     parser.add_argument('--auto-land', action='store_true', help='fast-forward reviewed local candidates')
     parser.add_argument('--observe', action='store_true', help='read the latest GitHub deployment for the pivot')
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument('--retry', metavar='PLAN')
     recovery.add_argument('--repair', metavar='PLAN')
-    parser.add_argument('--replace-failed', metavar='OLD_SHA')
+    replacement = parser.add_mutually_exclusive_group()
+    replacement.add_argument('--replace-failed', metavar='OLD_SHA')
+    replacement.add_argument('--defer-preview', metavar='OLD_SHA',
+                             help='advance local development only and keep cumulative preview unconfirmed')
     args = parser.parse_args()
+    if (args.needs or args.dry_run or args.repair_of is not None) and not args.enqueue:
+        parser.error('use --needs, --repair-of and --dry-run with --enqueue')
+    if args.defer_preview is not None and not args.land:
+        parser.error('use --defer-preview only with --land')
     if (args.auto_land or args.observe) and not args.run:
         parser.error('use --auto-land and --observe with --run')
     if ((args.accept or args.retry or args.repair) and not args.run) or (args.replace_failed and not args.land):
@@ -417,6 +511,10 @@ def main():
     try:
         require((root/'.git').is_dir() and (root/'.git').resolve() == root/'.git'
                 and not (root/'.git/tlc-preview').exists(), 'ordinary coordinator checkout required')
+        if args.enqueue:
+            key, checkout = args.enqueue
+            print(json.dumps(enqueue(root, key, Path(checkout), args.needs, args.dry_run, args.repair_of)))
+            return 0
         if args.run:
             return coordinate(root, args.accept, args.retry, args.repair, args.auto_land, args.observe)
         if args.status:

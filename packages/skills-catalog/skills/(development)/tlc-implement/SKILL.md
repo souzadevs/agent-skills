@@ -4,7 +4,7 @@ description: 'Automatically implement real product build requests without a TLC 
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.4.0
+  version: 1.5.0
 ---
 
 # TLC Implement
@@ -64,7 +64,10 @@ Before dispatch, locate existing work and valid evidence. Name one integration o
 ## Build automatically in an installed project
 
 For a project with the develop-mix delivery policy, follow [the shared flow](references/flow.md).
-Use [flow.py](scripts/flow.py) as the single entry point for several automatic plans. It calls
+Use [flow.py](scripts/flow.py) as the single entry point for several automatic plans. Register
+prepared independent plans with `--enqueue PLAN CHECKOUT` as soon as they are ready. The default
+window holds three pending plans sharing one author budget. Declare non-file dependencies with
+`--needs`. Keep one integration owner and renew proofs and review after a base change. It calls
 the existing local runner for each contract and [hml_receipt.py](scripts/hml_receipt.py) for
 authorized read-only confirmation. A local PASS leaves the preview obligation open.
 

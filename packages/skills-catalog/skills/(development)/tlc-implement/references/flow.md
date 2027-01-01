@@ -14,7 +14,7 @@ Write the private file `.git/tlc-flow.json` on the pivot. Example shape, with il
 {
   "repository": "owner/repo",
   "slots": 4,
-  "max_pending": 2,
+  "max_pending": 3,
   "open": true,
   "plans": {
     "orders": {"checkout": "/work/orders", "needs": []},
@@ -25,6 +25,25 @@ Write the private file `.git/tlc-flow.json` on the pivot. Example shape, with il
 ~~~
 
 Use absolute paths, including a drive on Windows. Preserve admitted entries, their checkouts and the ledger `.git/tlc-flow-state.json`. While open, append fully prepared plans atomically. Set `open` to false to finish after runnable work drains. With a closed inventory, rerun after external progress. Keep this inventory private and archive the whole delivery window when complete.
+
+### Register independent work
+
+Omitting `max_pending` selects 3. An explicit project limit still wins. To raise an existing window, let the current run drain without interrupting authors. Back up the private inventory and ledger, update only `max_pending` between runs under the queue and coordinator locks, then resume the same queue. Preserve the slot budget and in-flight evidence.
+
+From the pivot, start with `"plans": {}` or keep the current inventory. Register each prepared checkout through the same entry point. For example, with `runner=.agents/skills/tlc-implement/scripts/flow.py`:
+
+~~~sh
+python3 -B "$runner" --enqueue orders /work/orders --dry-run
+python3 -B "$runner" --enqueue orders /work/orders
+python3 -B "$runner" --enqueue labels /work/labels
+python3 -B "$runner" --enqueue balances /work/balances --needs orders
+~~~
+
+Registration uses the coordinator lock and an atomic inventory replacement. It does not open a second queue or write to the ledger. A dry run reports the dependencies and reserved capacity without registering the plan. An open runner picks up additions. If closed, use the same coordinator's next `--run`.
+
+Earlier writers precede later readers and writers on overlapping paths. A later writer also waits for earlier readers. Shared read-only inputs do not serialize work. Repeat `--needs PLAN` for contracts or exclusive resources outside the graph. Never add the last plan as a prerequisite just because it ran first. A missing input may be registered when a pending ancestor produces it. Refresh the clean checkout on the new pivot before dispatch. Input existence and hashes are checked again.
+
+Size independent increments so several fit the shared slots. During review keep preparing other isolated plans. The pending limit includes work waiting for confirmation. Do not count registration or staging as a functional delivery.
 
 - Order by integration priority. Declare all cross-plan predecessors, including read-after-write and successive edits. A shared file passes to a new owner only on the reviewed pivot with matching bytes. Resolve missing order, cycles or a stale base before resubmitting. Refresh an unstarted checkout against the latest pivot without disturbing its local plan.
 - Choose `slots` from the capacity actually free after other work and reviews, within the project ceiling. The coordinator bounds simultaneous authors using the maximum dependency antichain of each plan, capped by remaining fronts and policy. It skips jobs that cannot fit and rechecks as work finishes. The reservation is conservative. An individual graph wider than the entire budget needs a smaller releasable cut or verified capacity. The existing `max_sessions` and timeout apply within each plan. Honor any smaller shared account budget across the window separately. Never add up host capacity across plans.
@@ -42,6 +61,9 @@ From the pivot, use `python3 -B .agents/skills/tlc-implement/scripts/flow.py` wi
 6. `--status` reads cached evidence only. It and a drained run return 0 for a fully confirmed window at the current pivot, 1 while unfinished, 2 on invalid input. This is the last observed deployment. Recheck live state after any external changes. Local `status.py` continues to report verification alone. Report human acceptance separately.
 
 ## Recover without losing work
+
+- For explicitly authorized development-only work while staging is deferred, the coordinator may use `--land PLAN --defer-preview EXACT_PENDING_SHA` for a staged, reviewed, cumulative candidate on the current pivot. Verify that the project permits deferral first. This is a local fast-forward only. The previous row records `supersession: preview-deferred` and its successor. One cumulative preview remains pending, no health receipt is created, and automatic landing never chooses deferral. Normal confirmation still requires a real staging receipt. Do not use deferral to address a failed release.
+- To register a repair, add `--repair-of PENDING_PLAN` to `--enqueue`. If the repair would also wait on unlanded work, reconcile the affected plans first. Preserve active writers and their evidence. Registration refuses this deadlock without modifying the queue.
 
 - Inspect the execution, logs and accepted receipts before retrying. Stop the watcher cleanly, confirm no active owner and use `--run --retry PLAN` for preflight failures without artifacts or an eligible technical interruption. Refresh to the current pivot first. The runner checks ancestry, frozen inputs, prior acceptances and recovery budget. Never erase evidence after a partial crash. Resolve ambiguous interrupted imports with the existing import journal.
 - If staging fails, hold the release. Verify recovery and retry the same SHA when possible. For a required cumulative correction, preserve the failed release and register a new plan that directly depends on it. Include every affected original criterion and regression proof. `--run --repair PLAN` lets this correction share the stalled release's pending slot. `--land PLAN --replace-failed OLD_SHA` requires the current failed SHA. Use only after failure is confirmed and correction authorized. Only a confirmed cumulative successor closes this chain. Count a replaced SHA separately as superseded, never as a healthy deployment.
