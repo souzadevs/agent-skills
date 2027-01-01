@@ -128,6 +128,21 @@ def _validate(plan, data, root, require_review):
                     errors.append(f'concurrent runs for same front {fid}')
     if errors:
         return errors
+    supply = []
+    if 'shared_timeline' in data or any('author_slots' in row for row in rows):
+        if plan.get('version') != 'tlc-auto-1' or data.get('engine') != 'tlc-auto-1':
+            return ['only automatic CLI runs can record shared capacity']
+        from measure import measure
+        from autogate import read_json
+        feature = (root / rows[0]['evidence']).resolve().parent.parent
+        if feature.parent != root/'.specs'/'features' or read_json(feature/'parallel.json') != plan:
+            return ['invalid shared author feature']
+        recorded = read_json(feature/'execution.json')
+        if (recorded['shared_timeline'] != data['shared_timeline'] or recorded['runs'] != rows):
+            return ['shared author evidence changed']
+        supply = measure(feature)['author_capacity']
+        if not supply:
+            return ['missing shared author evidence']
     for fid,f in fronts.items():
         for dep in f['depends_on']:
             if starts[fid] < ends[dep]:
@@ -159,11 +174,13 @@ def _validate(plan, data, root, require_review):
     # release their slots before starts at the same timestamp. Intervals are half-open.
     boundaries = sorted({t for _, s, e, _ in runs for t in (s, e)} |
                         {t for _, s, e, _, _ in parsed_blocks for t in (s, e)} |
+                        {t for s, e, _ in supply for t in (s, e) if min(starts.values()) < t < max(ends.values())} |
                         {t for periods in outages.values() for pair in periods for t in pair})
     idle = {fid: 0 for fid in fronts}
     for left, right in zip(boundaries, boundaries[1:]):
         active = {fid for fid, s, e, _ in runs if s <= left < e}
-        if len(active) > capacity:
+        effective = next((limit for s, e, limit in supply if s <= left < e), capacity)
+        if len(active) > effective:
             errors.append('concurrency exceeds capacity')
         ready = {fid for fid, f in fronts.items() if left < ends[fid]
                  and not any(s <= left < e for s, e in outages.get(fid, []))
@@ -171,7 +188,7 @@ def _validate(plan, data, root, require_review):
         for fid, s, e, reason, owner in parsed_blocks:
             if s <= left < e:
                 justified = fid not in active and (
-                    (reason == 'capacity' and len(active) >= capacity)
+                    (reason == 'capacity' and len(active) >= effective)
                     or (reason == 'dependency' and fid not in ready)
                     or (reason == 'conflict' and owner in active and fid in ready))
                 if not justified:
@@ -180,7 +197,7 @@ def _validate(plan, data, root, require_review):
                     ready.discard(fid)
         if len(ready) > capacity and not str(plan.get('capacity_reason') or '').strip():
             errors.append('capacity_reason required for observed ready work above capacity')
-        waiting = ready - active if len(active) < capacity else set()
+        waiting = ready - active if len(active) < effective else set()
         for fid in fronts:
             idle[fid] = idle[fid] + right - left if fid in waiting else 0
             if idle[fid] > DISPATCH_SECONDS:

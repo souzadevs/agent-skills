@@ -10,8 +10,9 @@ Start from the real build request, plan.md and work.json. Run the steps below in
 
 ## Execute
 
-For plans admitted through [the shared flow](flow.md), launch and retry there only. In each
-plan checkout use the apply, integrated and verification steps below as soon as eligible.
+For plans admitted through [the shared flow](flow.md), launch and retry there only. With
+`--run --pipeline`, follow the candidate script contract below. Otherwise use the manual
+apply, integrated and verification steps in each plan checkout as soon as eligible.
 Only the coordinator can advance the common target. Keep one writer per path and one index per
 checkout. A detached artifact writer cannot finish a branch, push or deploy.
 
@@ -24,8 +25,36 @@ From the project root, use python3 -B .agents/skills/tlc-implement/scripts/autob
 - Inspect the staged changes as coordinator. Run --apply when the scope and contents agree. The importer checks for drift and keeps a recovery journal. After an interrupted import, rerun --apply. Preserve unrelated local changes. Correct local defects and repeat integrated checks until they pass or a real blocker remains.
 - Run the reviewed integration commands and save their output in the project. Use --integrated LOG --owner ID with real evidence. Follow the project's local commit policy. Never publish.
 
+## Candidate script contract
+
+The shared coordinator applies accepted files with `host.apply`, then runs the trusted Python scripts with `python -B` in the candidate checkout. Read `TLC_PLAN`, `TLC_STAGE`, `TLC_BASE`, `TLC_REVISION`, `TLC_PIVOT` and `TLC_SCRIPTS` from the environment. Reviewers receive output paths in `TLC_REPORT` and `TLC_RESULT`. Exit nonzero on failure.
+
+1. **Prepare** the candidate. Inspect the imported work and commit only necessary changes under project rules. Handle an already composed candidate on retry. If the pivot moved, preserve accepted work and recompose manually before retrying checks.
+2. **Tests** must run the actual integration checks and print nonempty evidence to stdout. Keep the committed revision intact. For Browser proofs, collect the required screenshots and independent `screens.md` assessment of this revision in this step. The coordinator then runs `check_proofs.py`. A failed proof blocks review. An optional later visual review cannot replace the screen evidence.
+3. **Technical and visual reviews** run concurrently when both are configured. Each script must obtain a real independent review of `TLC_REVISION`. Use distinct reviewer instances, separate from authors and the integrator. A script cannot manufacture a verdict.
+
+For each passing review, write a fresh, nonempty Markdown report to `TLC_REPORT` with the full commit SHA and a standalone `**Verdict**: PASS` line. The technical report must follow the complete [verification.md format](verify.md). Write fresh JSON to `TLC_RESULT` using the actual values below. Use `codex-exec` or `subagent` for `source`.
+
+~~~json
+{"revision":"<full commit SHA>","source":"subagent","instance":"<unique reviewer ID>","verdict":"PASS"}
+~~~
+
+Keep findings and failures visible. Correct them and repeat checks and independent review for the revised commit. A verified candidate still needs the separate [landing and staging steps](flow.md).
+
+## Parallel proofs
+
+Use `check_proofs.py FEATURE --parallel-runs /private/groups.json` or set `parallel_runs` in the pipeline profile. Supply an absolute path to a trusted, untracked regular JSON file. Declare every exclusive resource used by each participating `Run` group in `checks.md`.
+
+~~~json
+{"workers":2,"resources":{"server":["db-01","port-1"],"browser":["db-02","port-2"]}}
+~~~
+
+`workers` must be an integer from 1 to 4. Use exact group names and nonempty lists of resource IDs matching `[A-Za-z0-9][A-Za-z0-9_.-]*`. Resource comparisons ignore case. Unknown groups, duplicate JSON keys and extra fields fail before commands start.
+
+Only groups with disjoint resources may overlap. Leave uncertain groups undeclared so they run alone. Lone commands and builds stay serial. Each distinct command runs once, with shared build commands last. Each proof keeps its own marker or exit check and report order. The worker limit applies to commands in this invocation. Account separately for parallelism inside each runner and resources shared across checkouts.
+
 ## Verify
 
 Run check_proofs.py FEATURE on the integrated revision. Have an independent verifier evaluate every check and additional examples. Resolve findings without weakening the original checks, rerun integration, proofs and independent review for the corrected revision. For a passing report run record_review.py FEATURE --source subagent --instance ID --start ISO --end ISO, using real observed or worker-reported values and codex-exec as the source when applicable. Finish with validate_verification.py FEATURE. Run measure.py .specs/features/FEATURE to reconcile receipts and distinguish process overlap, identified sessions and activity windows. Completion requires both technical proofs and independent verification. Never report an accepted queue or a preview as finished software.
 
-Run status.py FEATURE for a short summary of completed, failed and blocked work, observed concurrency and requested models. Use --json for machine-readable status. It returns 0 for verified, 1 for unfinished work and 2 for invalid input. The queue host owns authorship only. The top-level Codex session must remain active to integrate, verify and resolve findings.
+Run status.py FEATURE for a short summary of completed, failed and blocked work, observed concurrency and requested models. Use --json for machine-readable status. It returns 0 for verified, 1 for unfinished work and 2 for invalid input. The standalone queue host owns authorship only. Keep the top-level coordinator active through integration, verification and resolution of findings.

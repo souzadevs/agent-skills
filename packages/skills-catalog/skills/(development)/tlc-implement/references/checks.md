@@ -39,8 +39,9 @@ is a lone `Proof: <command>`, judged by its exit code. A runner that exits 0 whe
 nothing (`node --test`, `dotnet test`) passes a lone proof on a typo, so with one of those even a
 single test gets a `Run` line and a `run` proof.
 
-Groups and lone proofs run one after another, never side by side, so tests that share a database or
-a port stay safe; the parallelism inside a group is whatever the project configured for it.
+Proof commands run serially by default. To overlap independent groups, declare every shared
+database, port or fixture as described in [parallel proofs](automatic.md#parallel-proofs).
+Lone commands run alone. Each group keeps the project's own runner settings.
 
 Under the title, a `Build:` line names the repo's own build, type check and lint commands - the
 ones CI or the package manifest runs over the code this feature touches - separated by `;`.

@@ -2,6 +2,7 @@
 """Single-coordinator continuous queue. No command is taken from work.json."""
 import argparse
 import concurrent.futures as cf
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from autogate import digest, require, read_json, frozen, mapped
 from compose import store
 from dispatch import decide
 from capacity_advice import advice
+from tlc_slots import available
 from tlc_session import TransientTurn
 from tlc_session import (check_catalog, cli_environment, inspect_files, now, observe, preflight, prompt, safe,
                          snapshot, write_new)
@@ -48,6 +50,7 @@ class Delivery:
         self.recoveries = {}
         self.drafts = {}
         self.clarification = None
+        self.author_slots = None
 
     def emit(self, label, **details):
         with self.lock:
@@ -171,6 +174,37 @@ class Delivery:
             'subagent':dict(capacity=0, occupied=0, evidence='No native workers in this allocation'),
             'codex-exec':dict(capacity=slots, occupied=0, evidence=profile['reason'])}, fronts={})
 
+    def dispatch(self, state, active, serial):
+        result = decide(self.plan, state)
+        shared, name = self.author_slots, self.directory.name
+        demand = len(result['dispatch'])
+        with shared.changed if shared else nullcontext():
+            details = {}
+            if shared:
+                free = shared.supply(name, demand)
+                effective = min(self.plan['capacity'], len(active) + free)
+                state = available(state, shared.limit, shared.limit - free - len(active))
+                result = decide(self.plan, state)
+                result['capacity']['effective'] = effective
+                details['shared'] = shared.evidence(name)
+            with self.budget_lock:
+                remaining = self.profile['max_sessions'] - serial - self.retried
+                tip = advice(self.plan, state, result, remaining)
+                reserved = self.emit('dispatch', ids=result['dispatch'], ready=result['ready'],
+                                     blocked=result['blocked'], active=sorted(active.values()),
+                                     capacity=result['capacity'], advice=tip, **details)
+            if shared:
+                shared.book(name, result['dispatch'], reserved, demand)
+        return result, reserved, tip
+
+    def finish(self, label, fid, **fields):
+        shared, name = self.author_slots, self.directory.name
+        if not shared:
+            return self.emit(label, front=fid, **fields)
+        with shared.changed:
+            at = self.emit(label, front=fid, shared=shared.evidence(name), **fields)
+            shared.release(name, fid, at)
+
     def inspect(self):
         self.validate()
         state = self.initial_state()
@@ -221,15 +255,11 @@ class Delivery:
         failures = {}
         self.reservations = {}
         active = {}
-        with cf.ThreadPoolExecutor(max_workers=slots) as pool:
+        shared, name = self.author_slots, self.directory.name
+        membership = shared.member(name) if shared else nullcontext()
+        with membership, cf.ThreadPoolExecutor(max_workers=slots) as pool:
             while True:
-                result = decide(self.plan, state)
-                with self.budget_lock:
-                    remaining = profile['max_sessions'] - serial - self.retried
-                    tip = advice(self.plan, state, result, remaining)
-                    reserved = self.emit('dispatch', ids=result['dispatch'], ready=result['ready'],
-                                         blocked=result['blocked'], active=sorted(active.values()),
-                                         capacity=result['capacity'], advice=tip)
+                result, reserved, tip = self.dispatch(state, active, serial)
                 if tip['trial_ceiling'] and not serial:
                     print(f"TLC: {slots} vagas. Há trabalho pronto para testar até {tip['trial_ceiling']} "
                           "em outra execução, se houver capacidade. Mantendo o limite atual.", flush=True)
@@ -240,10 +270,13 @@ class Delivery:
                 for fid in result['dispatch']:
                     serial += 1
                     sequence = f'{serial + self.retried}-resumed' if resume else serial
-                    active[pool.submit(self.single, fid, sequence)] = fid
-                if not active:
+                    future = pool.submit(self.single, fid, sequence)
+                    active[future] = fid
+                    if shared:
+                        future.add_done_callback(shared.wake)
+                if not active and not result['ready']:
                     break
-                done, _ = cf.wait(active, return_when=cf.FIRST_COMPLETED)
+                done = shared.wait(name, active) if shared else cf.wait(active, return_when=cf.FIRST_COMPLETED)[0]
                 for future in done:
                     fid = active.pop(future)
                     try:
@@ -251,18 +284,22 @@ class Delivery:
                         require(all(r['instance'] != row['instance'] for r in self.accepted.values()),
                                 'duplicate session ID')
                         row['end'] = now()
+                        if shared:
+                            row['author_slots'] = shared.limit
                         store(self.receipts/(fid+'.json'), row)
                         self.accepted[fid] = row
                         state['fronts'][fid].update(status='completed', instance=row['instance'])
-                        self.emit('accepted', front=fid, files=row['files'], instance=row['instance'])
+                        self.finish('accepted', fid, files=row['files'], instance=row['instance'])
                     except Exception as e:
                         failures[fid] = f'{type(e).__name__} {e}'[:300]
                         state['fronts'][fid] = dict(status='failed', pool='codex-exec')
-                        self.emit('failed', front=fid, error=failures[fid])
+                        self.finish('failed', fid, error=failures[fid])
         store(self.statefile, state)
         data = dict(engine='tlc-auto-1', runs=list(self.accepted.values()), frozen=self.freeze,
                     blocks=[], gate=self.gate_hash, recoveries=self.recoveries, failed=failures,
                     blocked=result['blocked'])
+        if shared or (resume and 'shared_timeline' in read_json(self.execution)):
+            data['shared_timeline'] = digest(self.log.read_text(encoding='utf-8').encode('utf-8'))
         store(self.execution, data)
         require(len(self.accepted) == len(self.fronts), f'partial delivery {failures}, blocked {result["blocked"]}')
         print(f'{len(self.accepted)} deliveries staged in {self.private}/staged. Inspect before --apply. Proofs still pending.')

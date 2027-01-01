@@ -4,7 +4,7 @@ description: 'Automatically implement real product build requests without a TLC 
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.5.4
+  version: 1.5.5
 ---
 
 # TLC Implement
@@ -66,10 +66,14 @@ Before dispatch, locate existing work and valid evidence. Name one integration o
 For a project with the develop-mix delivery policy, follow [the shared flow](references/flow.md).
 Use [flow.py](scripts/flow.py) as the single entry point for several automatic plans. Register
 prepared independent plans with `--enqueue PLAN CHECKOUT` as soon as they are ready. The default
-window holds three pending plans sharing one author budget. Declare non-file dependencies with
+window holds three pending plans sharing one FIFO author budget. Declare non-file dependencies with
 `--needs`. Keep one integration owner and renew proofs and review after a base change. It calls
 the existing local runner for each contract and [hml_receipt.py](scripts/hml_receipt.py) for
 authorized read-only confirmation. A local PASS leaves the preview obligation open.
+
+For automatic integration and review, deferred development or stage timings, follow
+[the shared flow](references/flow.md). Enable `--run --pipeline` only with trusted local
+profiles and independent reviewers. Keep landing and publication decisions separate.
 
 For a feature with work.json and a project .tlc.json, read [the local runner](references/automatic.md). Always map every check claim to the original numbered obligations using literal AC 1, AC 2 etc. Pick concrete test names and files the writers can implement, consistent with each test owner in work.json. Do not put process scheduling in the user request. Once build intent is real and checks are frozen and validated, the single top-level coordinator runs the local host immediately. A checks-only author stops at the handoff. Never recursively launch a host inside a writer. A small ticket with Intent and no plan stays on the standard one-front route.
 
@@ -152,7 +156,7 @@ These hold even if no reference file is read. Each one lives here; the reference
 
 | Part                                                | Runs                                                                                                                                                                                          | Cannot catch                                                                                      |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `check_proofs.py` (always)                          | every `Run` group and lone proof once at `HEAD`, one at a time, each check's line found in its run's output, the build, pictures and walk checked                                             | a test that passes for the wrong reason                                                           |
+| `check_proofs.py` (always)                          | each distinct command once at `HEAD`, each check's line in its run's output, the build, pictures and walk checked | a test that passes for the wrong reason |
 | The Verifier (always)                               | each check's test read against its criterion, two examples nobody named, assertions looser than their criterion, checks that contradict a binding capture ([verify.md](references/verify.md)) | a wrong rule whose test reads as right                                                            |
 | The screens sub-agent (a criterion cites a capture) | an inventory of each capture against the author's picture, every row `same` or `differs`, at a named `HEAD` ([verify-screens.md](references/verify-screens.md))                               | spacing, colour and type weight; detail smaller than a screenshot shows; screens no capture draws |
 
@@ -221,9 +225,9 @@ mutant to be killed; the fixtures are also a worked example of a passing artifac
 | a model that reads images           | the screens sub-agent                                                     | record the missing capability as a blocker; continue independent work                            |
 | a browser the agent can drive       | saving `<capture>.running.png` and the walk                               | record reproducible steps and the unavailable capability as a blocker                                                |
 
-Test runners: none is built in. `check_proofs.py` runs the commands `checks.md` names as the
-project runs them, one at a time, with no timeout; a run's own parallelism is whatever the project
-configured ([checks.md](references/checks.md)).
+`check_proofs.py` runs the project's [proof commands](references/checks.md) serially by default,
+without a timeout. Read [parallel proofs](references/automatic.md#parallel-proofs) before
+using `--parallel-runs` for independent groups. Each command keeps its own runner settings.
 
 ## Output
 

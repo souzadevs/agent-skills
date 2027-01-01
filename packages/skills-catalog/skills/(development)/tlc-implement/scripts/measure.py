@@ -7,8 +7,9 @@ import json
 from pathlib import Path
 import re
 import sys
-from autogate import require, read_json
+from autogate import digest, require, read_json
 from dispatch import decide
+from tlc_slots import Replay, available
 
 
 def number(stamp):
@@ -35,7 +36,7 @@ def peak(intervals):
     return dict(count=len(highest), example=highest, seconds=round(seconds, 3))
 
 
-def slot_usage(rows):
+def slot_usage(rows, intervals=None):
     """Integrate CLI slot-seconds over recorded plan time, including failed attempts."""
     current, held = set(), set()
     previous = ceiling = None
@@ -70,6 +71,8 @@ def slot_usage(rows):
             ceiling = 0
         if ceiling is None or not current <= held or len(held) > ceiling:
             return None
+    if intervals is not None:
+        budget = sum((right - left) * slots for left, right, slots in intervals)
     if held or current or not budget:
         return None
     return dict(effective_slot_s=round(budget, 6), reserved_slot_s=round(reserved, 6),
@@ -99,7 +102,14 @@ def recorded_delay(feature, report):
 def measure(feature, partial=False):
     plan = read_json(feature/'parallel.json')
     fronts = {f['id']: f for f in plan['fronts']}
-    rows = [json.loads(line) for line in (feature/'timeline.jsonl').read_text(encoding='utf-8').splitlines()]
+    log = (feature/'timeline.jsonl').read_text(encoding='utf-8')
+    rows = [json.loads(line) for line in log.splitlines()]
+    shared = any('shared' in row for row in rows)
+    if shared:
+        require(read_json(feature/'execution.json').get('shared_timeline') == digest(log.encode('utf-8')),
+                'shared author timeline changed')
+    replay = Replay(feature.name, plan['capacity'])
+    limits = {}
     events = defaultdict(lambda: defaultdict(list))
     seen, active = set(), set()
     reservations, retries, recovered = {}, {}, {}
@@ -116,6 +126,7 @@ def measure(feature, partial=False):
         require(previous_at is None or stamp >= previous_at, 'out of order timeline')
         previous_at = stamp
         if e['label'] == 'resume':
+            replay.reset()
             released.clear()  # An interruption is not scheduler latency.
             failed = {fid for fid, s in state['fronts'].items() if s['status'] == 'failed'}
             require(not active and not expected and failed and sorted(failed) == e['ids'],
@@ -150,8 +161,13 @@ def measure(feature, partial=False):
                 events[fid] = defaultdict(list)
                 del state['fronts'][fid]
             continue
+        if e['label'] in ('dispatch', 'accepted', 'failed'):
+            effective = replay.observe(e, len(active), stamp)
         if e['label'] == 'dispatch':
-            decision = decide(plan, state)
+            snapshot = available(state, replay.limit, len(replay.foreign)) if replay.limit else state
+            decision = decide(plan, snapshot)
+            if replay.limit:
+                decision['capacity']['effective'] = effective
             require(all(decision[name] == e[name] for name in ['ready', 'blocked', 'capacity'])
                     and decision['dispatch'] == e['ids'] and sorted(active) == e['active'],
                     'decision could not be reproduced')
@@ -161,6 +177,7 @@ def measure(feature, partial=False):
             released.clear()
             expected.update(e['ids'])
             for fid in e['ids']:
+                limits[fid] = replay.limit
                 counts[fid] = 0
                 reservations[fid] = e['at']
                 active.add(fid)
@@ -223,6 +240,7 @@ def measure(feature, partial=False):
             continue
         group = events[fid]
         r = read_json(feature/'receipts'/(fid+'.json'))
+        require(r.get('author_slots') == limits[fid], 'shared ceiling differs from receipt')
         for name in ('start','id','process_exit','accepted'):
             require(len(group[name]) == 1, f'{fid}: expected one {name}')
         actual_start = group['start'][0]['at']
@@ -253,7 +271,9 @@ def measure(feature, partial=False):
                                             ('activity_windows','first','last')]}
     starts = [number(e['at']) for e in rows if e['label'] == 'start']
     ends = [number(e['at']) for e in rows if e['label'] == 'process_exit']
-    return dict(decisions=decisions, allocations=allocations, slot_usage=slot_usage(rows),
+    intervals = replay.intervals if shared else None
+    return dict(decisions=decisions, allocations=allocations, slot_usage=slot_usage(rows, intervals),
+                author_capacity=intervals,
                 failed_before_start=before_start,
                 incomplete=sorted(set(fronts) - {r['front'] for r in results}),
                 deliveries=len(results), metrics=metrics, retries=sorted(retries),

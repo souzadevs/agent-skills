@@ -2,6 +2,7 @@
 """Coordinate isolated TLC plans on a local develop-mix pivot. Never push or deploy."""
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
@@ -14,11 +15,14 @@ import zipfile
 from autobuild import Delivery
 from autogate import digest, read_json, require
 from compose import store
+from flow_metrics import note, summary
+import flow_pipeline
 from hml_receipt import confirm, latest
 from parallel_plan import _overlap
 from status import report
 from tlc_import import _lock
 from tlc_session import now, safe
+from tlc_slots import AuthorSlots
 from validate_verification import strip_fences
 
 LANDED = ('landed', 'healthy', 'superseded')
@@ -54,14 +58,27 @@ def width(fronts):
     return len(fronts) - sum(link(key, set()) for key in fronts)
 
 
-def select(jobs, ledger, free, limit, repair=None):
-    """Admit whole contracts. Reserve at most their maximum remaining concurrent authors."""
+def deferred_tip(ledger, tip, requested):
+    """Exclude one explicitly deferred, unconfirmed development tip from admission, never from verification."""
+    pending = [row for row in ledger.values() if row['phase'] == 'landed']
+    require(len(pending) == 1 and not pending[0].get('failed') and not pending[0].get('receipt')
+            and re.fullmatch('[0-9a-f]{40}', requested) and requested == tip == pending[0].get('sha'),
+            'deferral requires the single unconfirmed development tip at its full SHA')
+    return requested
+
+
+def select(jobs, ledger, free, limit, repair=None, *, shared=False, deferred=None):
+    """Whole-plan ownership, with partial admission only behind the shared front allocator."""
     before = dependencies(jobs)
     if repair:
         pending = [k for k,r in ledger.items() if r['phase'] == 'landed']
         require(len(pending) == 1 and repair not in ledger and pending[0] in jobs[repair]['needs'],
                 'repair must directly depend on the pending release')
     room = limit - sum(r['phase'] not in ('healthy', 'superseded') for r in ledger.values())
+    if deferred is not None:
+        require(not repair, 'do not defer a failed release')
+        deferred_tip(ledger, deferred, deferred)
+        room += 1
     chosen, blocked = [], {}
     for key, job in jobs.items():
         if key in ledger:
@@ -81,13 +98,13 @@ def select(jobs, ledger, free, limit, repair=None):
             reasons.append(job['error'])
         if room <= 0 and key != repair:
             reasons.append('preview backlog full')
-        if job['cost'] > free:
+        if (1 if shared else job['cost']) > free:
             reasons.append('insufficient host slots')
         if reasons:
             blocked[key] = reasons
         else:
             chosen.append(key)
-            free -= job['cost']
+            free -= min(job['cost'], free)
             room -= int(key != repair)
     return chosen, blocked
 
@@ -300,8 +317,6 @@ def contracts(root, spec, data):
                          cost=min(host.plan['capacity'], width(host.fronts)))
         if 'test_intent' in data.get(key, {}):
             jobs[key]['writes'].add(data[key]['test_intent']['path'].casefold())
-        if jobs[key]['cost'] > spec['slots']:
-            jobs[key]['error'] = 'plan exceeds total author slots, review cut or capacity'
     return jobs, hosts
 
 
@@ -398,7 +413,7 @@ def inputs_for(key, jobs, data):
 
 
 def finish(root, args):
-    with _lock(root/'.git/tlc-coordinator.lock'):
+    with _lock(root/'.git/tlc-coordinator.lock'), ExitStack() as timers:
         tip = pivot(root)
         spec = inventory(root)
         path, data = ledger(root, spec)
@@ -429,6 +444,9 @@ def finish(root, args):
                     'confirm prior preview or explicitly supersede a failed release')
             with _lock(host.root/'.git/tlc-coordinator.lock'):
                 sha = head(host.root)
+                timers.enter_context(flow_pipeline.measured(root, key, 'land', sha, enqueue=False))
+                if 'pipeline' in row:
+                    flow_pipeline.check_result(host, row['pipeline'], tip, sha)
                 execution = read_json(host.execution)
                 require(execution.get('applied') and execution.get('integration') and execution.get('reviews')
                         and report(host)['phase'] == 'verified' and execution == read_json(host.execution)
@@ -474,18 +492,6 @@ def launch(host, hook, sha, required, graph, resume):
             host.launch(hook)
 
 
-def reservations(running):
-    # Never infer spare slots from a submission. Accepted fronts cannot relaunch in this run.
-    used = 0
-    for host, future in running.values():
-        remaining = len(host.fronts)
-        if host.statefile.exists():
-            rows = read_json(host.statefile)['fronts']
-            remaining -= sum(rows.get(k, {}).get('status') == 'completed' for k in host.fronts)
-        used += min(host.plan['capacity'], width(host.fronts), remaining)
-    return used
-
-
 def follow(root, spec, hosts, data, tip, auto_land, observe):
     """Use the exact same locked gates as explicit actions. No GitHub writes."""
     if any(row['phase'] == 'landed' for row in data.values()):
@@ -497,7 +503,7 @@ def follow(root, spec, hosts, data, tip, auto_land, observe):
         return False
     if auto_land:
         for key, row in data.items():
-            if row['phase'] != 'staged':
+            if row['phase'] != 'staged' or row.get('pipeline', {}).get('status', 'verified') != 'verified':
                 continue
             try:
                 record = hosts[key].execution
@@ -509,12 +515,18 @@ def follow(root, spec, hosts, data, tip, auto_land, observe):
     return False
 
 
-def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=False, clarify=None):
+def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=False, clarify=None,
+               deferred=None, pipeline=None, retry_checks=None):
     require(not clarify or retry, 'clarification needs an explicit retry')
+    require(deferred is None or not (observe or repair), 'keep deferral separate from observation or repair')
     running, last, ready = {}, None, {}
     next_read = 0
     previous = inventory(root)
-    with _lock(root/'.git/tlc-flow.lock'), ThreadPoolExecutor(max_workers=previous['slots']) as pool:
+    authors = AuthorSlots(previous['slots'])
+    initial = True
+    queue = flow_pipeline.Queue(root, pipeline, previous['plans'], retry_checks)
+    with _lock(root/'.git/tlc-flow.lock'), ThreadPoolExecutor(max_workers=previous['slots']) as pool, \
+            ThreadPoolExecutor(max_workers=1) as integration:
         while True:
             with _lock(root/'.git/tlc-coordinator.lock'):
                 tip = pivot(root)
@@ -522,6 +534,14 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                 previous = spec
                 path, data = ledger(root, spec)
                 jobs, hosts = contracts(root, spec, data)
+                if initial:
+                    queue.validate_retry(hosts, data, tip)
+                if deferred is not None:
+                    if initial:
+                        deferred_tip(data, tip, deferred)
+                    elif tip != deferred or not any(row['phase'] == 'landed' for row in data.values()):
+                        deferred = None
+                initial = False
                 changed = False
                 interrupted = None
                 resume = False
@@ -548,15 +568,18 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                             changed = True
                             error = future.exception()
                             data[key].update(phase='partial' if error else 'staged', stopped_at=now())
+                            note(root, key, 'authorship', 'failed' if error else 'passed',
+                                 data[key]['base'], at=data[key]['stopped_at'])
                             if error:
                                 data[key]['error'] = str(error)[:240]
-                free = spec['slots'] - reservations(running)
+                free = authors.free()
                 if retry:
                     jobs = {retry:jobs[retry], **jobs}
                 # Validate only potential admissions. Refill immediately on a failed preflight.
                 checked = set()
                 while True:
-                    chosen, blocked = select(jobs, data, free, spec['max_pending'], repair)
+                    chosen, blocked = select(jobs, data, free, spec['max_pending'], repair,
+                                             shared=True, deferred=deferred)
                     candidates = set(chosen) - checked
                     if not candidates:
                         break
@@ -580,6 +603,7 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                         ready.pop(key, None)
                 for key in chosen:
                     host = hosts[key]
+                    host.author_slots = authors
                     required = inputs_for(key, jobs, data)
                     data[key] = dict(phase='admitted', repository=spec['repository'], base=tip, graph=jobs[key]['graph'],
                                      contract=spec['plans'][key], ready_at=ready[key], admitted_at=now())
@@ -587,6 +611,8 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                         data[key]['interruptions'] = interrupted.pop('interruptions', []) + [interrupted]
                         if clarify:
                             data[key]['clarification'] = dict(front=clarify[0], sha256=digest(host.clarification_bytes))
+                    note(root, key, 'authorship', 'queued', tip, at=ready[key])
+                    note(root, key, 'authorship', 'started', tip, at=data[key]['admitted_at'])
                     store(path, data)
                     running[key] = host, pool.submit(launch, host, hook, tip, required, jobs[key]['graph'],
                                                      key == retry and resume)
@@ -595,8 +621,10 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                     repair = None
                 if changed and not chosen:
                     store(path, data)
+                checked_plan = queue.tick(integration, path, hosts, data, tip)
                 event = dict(pivot=tip, admitted=chosen, blocked=blocked, free_before=free,
-                             phases={k:r['phase'] for k,r in data.items()})
+                             phases={k:r['phase'] for k,r in data.items()},
+                             pipelines={k:r['pipeline']['status'] for k,r in data.items() if 'pipeline' in r})
                 if event != last:
                     print(json.dumps(event), flush=True)
                     last = event
@@ -610,8 +638,13 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                         continue
                 except ERRORS as exc:
                     print(f'Preview still pending: {exc}', file=sys.stderr)
-            if running:
-                wait([f for _, f in running.values()], timeout=1, return_when=FIRST_COMPLETED)
+            if checked_plan:
+                continue
+            if running or queue.future:
+                futures = [f for _, f in running.values()]
+                if queue.future:
+                    futures.append(queue.future)
+                wait(futures, timeout=1, return_when=FIRST_COMPLETED)
             elif spec['open']:
                 time.sleep(2)
             elif not chosen:
@@ -625,6 +658,11 @@ def main():
     action.add_argument('--land', metavar='PLAN')
     action.add_argument('--confirm', metavar='GITHUB_RUN_ID')
     action.add_argument('--status', action='store_true')
+    action.add_argument('--metrics', nargs='?', const='', metavar='PLAN', help='show observed wait and run times')
+    action.add_argument('--timing', nargs=3, metavar=('PLAN','STAGE','EVENT'),
+                        help='record a manual stage boundary, such as correction started or passed')
+    parser.add_argument('--deferred-tip', metavar='SHA',
+                        help='exclude exactly one authorized deferred preview from the development window')
     action.add_argument('--enqueue', nargs=2, metavar=('PLAN', 'CHECKOUT'),
                         help='register an isolated plan in the shared window without launching it')
     parser.add_argument('--needs', action='append', default=[], metavar='PLAN',
@@ -636,10 +674,12 @@ def main():
     parser.add_argument('--with-test-intent', metavar='DIRECTORY', type=Path,
                         help='include a separately verified one-file test Intent during manual landing')
     parser.add_argument('--accept', type=Path)
+    parser.add_argument('--pipeline', type=Path, help='trusted absolute private adapter configuration')
     parser.add_argument('--auto-land', action='store_true', help='fast-forward reviewed local candidates')
     parser.add_argument('--observe', action='store_true', help='read the latest GitHub deployment for the pivot')
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument('--retry', metavar='PLAN')
+    recovery.add_argument('--retry-checks', metavar='PLAN')
     parser.add_argument('--clarify', nargs=2, metavar=('FRONT','NOTE.md'),
                         help='supply approved context for the only remaining BLOCKED author during --retry')
     recovery.add_argument('--repair', metavar='PLAN')
@@ -648,6 +688,10 @@ def main():
     replacement.add_argument('--defer-preview', metavar='OLD_SHA',
                              help='advance local development only and keep cumulative preview unconfirmed')
     args = parser.parse_args()
+    if args.pipeline and not args.run or args.retry_checks and not args.pipeline:
+        parser.error('use --run --pipeline ABS_JSON [--retry-checks PLAN]')
+    if args.deferred_tip is not None and (not args.run or args.repair or args.observe):
+        parser.error('use --deferred-tip only with a development --run without --repair or --observe')
     if args.clarify and not (args.run and args.retry):
         parser.error('use --clarify FRONT /absolute/NOTE.md only with --run --retry PLAN')
     if (args.needs or args.dry_run or args.repair_of is not None) and not args.enqueue:
@@ -671,7 +715,16 @@ def main():
             print(json.dumps(enqueue(root, key, Path(checkout), args.needs, args.dry_run, args.repair_of)))
             return 0
         if args.run:
-            return coordinate(root, args.accept, args.retry, args.repair, args.auto_land, args.observe, args.clarify)
+            return coordinate(root, args.accept, args.retry, args.repair, args.auto_land, args.observe,
+                              args.clarify, args.deferred_tip, args.pipeline, args.retry_checks)
+        if args.metrics is not None:
+            print(json.dumps(summary(root, args.metrics or None), indent=2))
+            return 0
+        if args.timing:
+            key, stage, event = args.timing
+            require(key in inventory(root)['plans'], 'unknown timing plan')
+            print(json.dumps(note(root, key, stage, event)))
+            return 0
         if args.status:
             spec = inventory(root)
             _, data = ledger(root, spec)

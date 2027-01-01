@@ -46,7 +46,7 @@ Earlier writers precede later readers and writers on overlapping paths. A later 
 Size independent increments so several fit the shared slots. During review keep preparing other isolated plans. The pending limit includes work waiting for confirmation. Do not count registration or staging as a functional delivery.
 
 - Order by integration priority. Declare all cross-plan predecessors, including read-after-write and successive edits. A shared file passes to a new owner only on the reviewed pivot with matching bytes. Resolve missing order, cycles or a stale base before resubmitting. Refresh an unstarted checkout against the latest pivot without disturbing its local plan.
-- Choose `slots` from the capacity actually free after other work and reviews, within the project ceiling. The coordinator bounds simultaneous authors using the maximum dependency antichain of each plan, capped by remaining fronts and policy. It skips jobs that cannot fit and rechecks as work finishes. The reservation is conservative. An individual graph wider than the entire budget needs a smaller releasable cut or verified capacity. The existing `max_sessions` and timeout apply within each plan. Honor any smaller shared account budget across the window separately. Never add up host capacity across plans.
+- Set `slots` to author capacity available after reviews and other work, within project and account limits. All admitted plans share one FIFO queue for author slots, including `--retry`. A plan can start with one free slot. Waiting plans take turns as fronts release slots. Each plan still obeys its dependencies, capacity and `max_sessions`. For nine eligible fronts and eight available slots, start eight. Start the ninth as capacity returns.
 - `max_pending` bounds admitted outcomes through confirmed staging. It includes partial runs, staged work, verification and deploy. Stop starting new work at the limit. Drain review and integration first. Choose the limit from measured delivery capacity. Keep the author and deployment bottlenecks visible separately.
 
 ## Run and integrate continuously
@@ -54,11 +54,40 @@ Size independent increments so several fit the shared slots. During review keep 
 From the pivot, use `python3 -B .agents/skills/tlc-implement/scripts/flow.py` with the following options. Windows uses `py -3 -B`. Keep the coordinator available while writers run.
 
 1. `--run` calls the existing runner for admitted plans. Supply `--accept ABSOLUTE_PYTHON_PATH` for dependencies within a plan. The trusted checker must cover every admitted front. Stop on an ambiguous contract. Never run a second author queue for that window. `--run --auto-land` additionally allows reviewed local fast-forwards when local integration is authorized. With permission to read GitHub, add `--observe` to check for the latest successful staging run at 30-second intervals while open. These flags never publish.
-2. As each plan stages, inspect it. Bring its clean source base forward to the pivot before importing. Preserve the plan and journal. Run the [apply, integration and verification steps](automatic.md). Commit the actual candidate under project rules before proofs. Keep generated review records beside the plan. Rerun affected checks and independent review against the exact cumulative commit. Archive superseded evidence. Do not commit over the reviewed SHA. Never publish private evidence.
+2. As each plan stages, inspect it. Bring its clean source base forward to the pivot before importing. Preserve the plan and journal. Run the [apply, integration and verification steps](automatic.md) manually or use the optional pipeline below. Commit the actual candidate under project rules before proofs. Keep generated review records beside the plan. Rerun affected checks and independent review against the exact cumulative commit. Archive superseded evidence. Do not commit over the reviewed SHA. Never publish private evidence.
 3. Use `--land PLAN` for explicit integration or let auto-land do it. The locked gate validates current proof and review records, the frozen graph, ownership, clean inputs, file hashes and fast-forward ancestry. A divergent candidate stays pending. Recompose the existing work against the latest pivot, check cumulative contracts and obtain fresh evidence. Do not restart independent authors. Retain the prior owner's SHA and receipts as history.
 4. Keep only one unconfirmed release on the pivot. If publication is explicitly authorized, the coordinator checks the destination, full delta and current remote base and publishes just that validated commit to `develop-mix` without force. Withhold publication under any local-only restriction. Deploy via the authorized project pipeline. Continue unrelated authorship within the pending limit.
 5. Use `--confirm RUN_ID` or observation. GitHub must report the latest successful `.github/workflows/tlc-hml.yml` for this repo, branch, SHA and attempt. Both remote refs must match. Require exactly one unexpired artifact `tlc-hml-SHA` containing `receipt.json` with schema 1, environment homologacao, status success, full sha, run_id and run_attempt as strings, distinct immutable api_image and app_image IDs, health and smoke true. Trust depends on protected source, workflow and environment. The workflow must check the running images and functional smoke before issuing this receipt.
 6. `--status` reads cached evidence only. It and a drained run return 0 for a fully confirmed window at the current pivot, 1 while unfinished, 2 on invalid input. This is the last observed deployment. Recheck live state after any external changes. Local `status.py` continues to report verification alone. Report human acceptance separately.
+
+## Automatic candidate checks
+
+Use `--run --pipeline /absolute/profiles.json` to take staged candidates through local integration, proofs and independent review. One integration worker handles candidates in sequence while independent authors continue. Keep the profile and its referenced files in operator-controlled private storage outside all working trees. Review the scripts first. Use absolute paths and the exact registered plan IDs.
+
+~~~json
+{
+  "plans": {
+    "order": {
+      "owner": "integrator-instance",
+      "prepare": "/private/prepare.py",
+      "tests": "/private/tests.py",
+      "technical": "/private/tech.py",
+      "visual": "/private/visual.py",
+      "parallel_runs": "/private/groups.json"
+    }
+  }
+}
+~~~
+
+`visual` and `parallel_runs` are optional. Provide independent visual review whenever the checks require it. Follow the [candidate script contract](automatic.md) for evidence and reviewer identity. The pipeline can fast-forward a clean candidate before import. The importer rejects drift in frozen inputs and owned files. Without a profile, retain the manual steps above.
+
+For interrupted, failed or stale checks, inspect the evidence and archive any previous review and receipt. Correct or recompose the candidate against the current pivot. Preserve accepted author work. Use `--run --pipeline /absolute/profiles.json --retry-checks PLAN` to repeat candidate checks. Use `--retry PLAN` for interrupted authorship. The pipeline alone never lands, pushes or deploys.
+
+## Deferred development and timings
+
+With explicit authorization to defer staging, use `--run --deferred-tip SHA` to exclude exactly one pending development release from `max_pending`. Supply the full current pivot SHA. The release must be unconfirmed and free of known failure. This grants one admission slot only. All proof and release obligations remain open. Reissue the option with the new SHA after a tip change if deferral still applies. Keep it separate from `--observe` and `--repair`. Advancing the pivot still requires the separate landing decision below.
+
+Read `--metrics` for all plans or `--metrics PLAN` for one. To measure a manual correction, run `--timing PLAN correction started` when work begins and `--timing PLAN correction passed` when verified. Record `failed` on failure. The private `.git/tlc-timing.jsonl` journal distinguishes queue wait (`wait_s`) from execution (`run_s`). Missing intervals stay null. Inspect `ignored_lines` before using the data. Keep overlapping durations separate. Timings cannot satisfy a gate.
 
 ## Coordinator maintenance
 

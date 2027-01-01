@@ -69,13 +69,13 @@ class ApiTestIntent(unittest.TestCase):
         self.name = 'api/tests/status-os-integridade.mjs'
         original = self.root/self.name
         original.parent.mkdir(parents=True)
-        original.write_text(SUITE, encoding='utf-8')
+        original.write_bytes(SUITE.encode('utf-8'))
         self.git(self.root, 'add', '.')
         self.git(self.root, 'commit', '-qm', 'existing regression')
         self.tip = flow.head(self.root)
         self.git(home, 'clone', '-q', str(self.root), str(self.ticket))
         self.content = SUITE.replace('assert.equal(1, 1)', 'assert.equal(2, 2)')
-        (self.ticket/self.name).write_text(self.content, encoding='utf-8')
+        (self.ticket/self.name).write_bytes(self.content.encode('utf-8'))
         self.git(self.ticket, 'commit', '-qam', 'independent correction')
         self.revision = flow.head(self.ticket)
         self.git(home, 'clone', '-q', str(self.ticket), str(self.source))
@@ -123,7 +123,9 @@ class ApiTestIntent(unittest.TestCase):
         approved = self.check()
         self.assertEqual(approved['path'], self.name)
         self.assertEqual(approved['sha'], self.revision)
-        self.assertEqual(approved['digest'], digest(self.content.encode()))
+        # Compare the actual candidate bytes even if Git checked them out with CRLF.
+        self.assertEqual((self.source/self.name).read_text(encoding='utf-8'), self.content)
+        self.assertEqual(approved['digest'], digest((self.source/self.name).read_bytes()))
         self.assertEqual(flow.head(self.root), self.tip)
         self.assertEqual((self.root/self.name).read_text(), SUITE)
 

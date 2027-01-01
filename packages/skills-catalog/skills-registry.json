@@ -1733,6 +1733,8 @@
         "scripts/fixtures/proofs.md",
         "scripts/fixtures/verification.md",
         "scripts/flow.py",
+        "scripts/flow_metrics.py",
+        "scripts/flow_pipeline.py",
         "scripts/hml_receipt.py",
         "scripts/lean_config.py",
         "scripts/lessons.py",
@@ -1749,12 +1751,13 @@
         "scripts/tlc_import.py",
         "scripts/tlc_recovery.py",
         "scripts/tlc_session.py",
+        "scripts/tlc_slots.py",
         "scripts/validate_checks.py",
         "scripts/validate_verification.py"
       ],
       "author": "Tech Leads Club - github.com/tech-leads-club",
-      "version": "1.5.4",
-      "contentHash": "9970c2a6b32535f766f8c4fe73a7b2d992310c7802415905572a3c731e8e7764"
+      "version": "1.5.5",
+      "contentHash": "96514b84bd6fd8033da1f45b6e5f2b36cfbd4b7b91c21a9c0917edff80bd5e57"
     },
     {
       "name": "tlc-plan",
