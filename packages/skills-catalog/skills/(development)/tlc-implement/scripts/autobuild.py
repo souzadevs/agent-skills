@@ -44,6 +44,7 @@ class Delivery:
         self.retried = 0
         self.no_retry = set()
         self.recoveries = {}
+        self.clarification = None
 
     def emit(self, label, **details):
         with self.lock:
@@ -123,6 +124,10 @@ class Delivery:
                     write_new(src, name, blob)
         start = snapshot(src)
         task = prompt(f, self.plan_text, self.checks)
+        if self.clarification and fid == self.clarification[0]:
+            task += ('\nCoordinator clarification for this front only. Original scope, files, '
+                     'checks and permissions remain binding. If incompatible, report BLOCKED.\n'
+                     + self.clarification_bytes.decode('utf-8'))
         if self.gate:
             task += '\nFor unchanged outputs already satisfying the contract, explain PRESERVED and list the paths in the delivery.'
         run = observe(self.exe, src, meta, task, self.profile['timeout'], self.emit, fid,
@@ -165,6 +170,7 @@ class Delivery:
                               proposed={fid:self.fronts[fid]['writes'] for fid in selection['dispatch']})))
 
     def launch(self, gate=None, resume=False):
+        require(not self.clarification or resume, 'clarification requires a blocked run')
         self.validate()
         profile = self.profile
         slots = self.plan['capacity']

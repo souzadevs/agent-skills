@@ -1749,8 +1749,8 @@
         "scripts/validate_verification.py"
       ],
       "author": "Tech Leads Club - github.com/tech-leads-club",
-      "version": "1.5.2",
-      "contentHash": "136ec1ec6da92320a4234d91718dcb66c90bfe5162bee003a66ff45c2b28ecfb"
+      "version": "1.5.3",
+      "contentHash": "0854cca98f7b068acfb9605951b6cbb1523aefc2c71b7183681af9560f09feb7"
     },
     {
       "name": "tlc-plan",

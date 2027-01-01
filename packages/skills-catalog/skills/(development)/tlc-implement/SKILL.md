@@ -4,7 +4,7 @@ description: 'Automatically implement real product build requests without a TLC 
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.5.2
+  version: 1.5.3
 ---
 
 # TLC Implement

@@ -409,6 +409,12 @@ def finish(root, args):
                         and report(host)['phase'] == 'verified' and execution == read_json(host.execution)
                         and head(host.root) == sha, 'require current integrated proofs and independent review')
                 require(execution['frozen']['graph'] == row['graph'], 'graph changed before review')
+                if 'clarification' in row:
+                    note = row['clarification']
+                    saved = host.private/'clarification.md'
+                    require(saved.resolve() == saved and digest(saved.read_bytes()) == note['sha256']
+                            == execution['recoveries'][note['front']]['clarification_sha256'],
+                            'clarification changed before review')
                 check_reviews(host.root, execution['reviews'], sha)
                 outputs = dict(execution['integrated_files'])
                 check_base(root, tip, inputs_for(key, jobs, data))
@@ -478,7 +484,8 @@ def follow(root, spec, hosts, data, tip, auto_land, observe):
     return False
 
 
-def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=False):
+def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=False, clarify=None):
+    require(not clarify or retry, 'clarification needs an explicit retry')
     running, last, ready = {}, None, {}
     next_read = 0
     previous = inventory(root)
@@ -498,6 +505,15 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                     require(interrupted['phase'] in ('admitted','partial'), 'retry only an interrupted run')
                     git(root, 'merge-base', '--is-ancestor', interrupted['base'], tip)
                     resume = hosts[retry].execution.exists()
+                    if clarify:
+                        require(resume and interrupted['phase'] == 'partial', 'clarify a partial execution only')
+                        host = hosts[retry]
+                        host.clarification = (clarify[0], Path(clarify[1]))
+                        # Before changing the ledger, prove there is exactly one unaccepted front.
+                        import tlc_recovery
+                        host.validate()
+                        tlc_recovery.prepare(host, digest(hook.read_bytes()) if hook else None)
+                        jobs[retry]['cost'] = 1
                 for key, (_, future) in list(running.items()):
                     if future.done():
                         del running[key]
@@ -542,6 +558,8 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                                      contract=spec['plans'][key], ready_at=ready[key], admitted_at=now())
                     if key == retry:
                         data[key]['interruptions'] = interrupted.pop('interruptions', []) + [interrupted]
+                        if clarify:
+                            data[key]['clarification'] = dict(front=clarify[0], sha256=digest(host.clarification_bytes))
                     store(path, data)
                     running[key] = host, pool.submit(launch, host, hook, tip, required, jobs[key]['graph'],
                                                      key == retry and resume)
@@ -595,12 +613,16 @@ def main():
     parser.add_argument('--observe', action='store_true', help='read the latest GitHub deployment for the pivot')
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument('--retry', metavar='PLAN')
+    parser.add_argument('--clarify', nargs=2, metavar=('FRONT','NOTE.md'),
+                        help='supply approved context for the only remaining BLOCKED author during --retry')
     recovery.add_argument('--repair', metavar='PLAN')
     replacement = parser.add_mutually_exclusive_group()
     replacement.add_argument('--replace-failed', metavar='OLD_SHA')
     replacement.add_argument('--defer-preview', metavar='OLD_SHA',
                              help='advance local development only and keep cumulative preview unconfirmed')
     args = parser.parse_args()
+    if args.clarify and not (args.run and args.retry):
+        parser.error('use --clarify FRONT /absolute/NOTE.md only with --run --retry PLAN')
     if (args.needs or args.dry_run or args.repair_of is not None) and not args.enqueue:
         parser.error('use --needs, --repair-of and --dry-run with --enqueue')
     if args.defer_preview is not None and not args.land:
@@ -622,7 +644,7 @@ def main():
             print(json.dumps(enqueue(root, key, Path(checkout), args.needs, args.dry_run, args.repair_of)))
             return 0
         if args.run:
-            return coordinate(root, args.accept, args.retry, args.repair, args.auto_land, args.observe)
+            return coordinate(root, args.accept, args.retry, args.repair, args.auto_land, args.observe, args.clarify)
         if args.status:
             spec = inventory(root)
             _, data = ledger(root, spec)

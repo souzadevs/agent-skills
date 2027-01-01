@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import sys
 from autogate import require, read_json
 from dispatch import decide
@@ -123,10 +124,19 @@ def measure(feature, partial=False):
                 require(fid not in retries and len(previous['start']) == len(previous['process_exit']) == 1
                         and len(previous['failed']) == 1 and len(previous['id']) <= 1
                         and previous['start'][0].get('route') == fronts[fid].get('route')
-                        and e['reasons'][fid] in ('timeout', 'transport', 'local_io'),
+                        and e['reasons'][fid] in ('timeout', 'transport', 'local_io', 'clarification'),
                         'invalid interrupted attempt')
                 recovered[fid] = dict(start=previous['start'][0]['at'], end=previous['failed'][0]['at'],
                                       resumed=e['at'], instance=(previous['id'] or [{}])[0].get('instance'))
+                if e['reasons'][fid] == 'clarification':
+                    original = previous['process_exit'][0]
+                    checksum = e.get('clarification_sha256', '')
+                    require(len(failed) == 1 and len(state['fronts']) == len(fronts)
+                            and original.get('transient') is None and original.get('code') == 0
+                            and recovered[fid]['instance'] and re.fullmatch(r'[0-9a-f]{64}', checksum)
+                            and previous['failed'][0]['error'] == f'ValueError {fid}: no explicit delivery. See private events',
+                            'invalid clarification evidence')
+                    recovered[fid]['clarification_sha256'] = checksum
                 events[fid] = defaultdict(list)
                 del state['fronts'][fid]
             continue

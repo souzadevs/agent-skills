@@ -1,4 +1,4 @@
-"""Resume a recorded technical interruption once. Never reissue accepted work."""
+"""Resume a technical interruption or one explicitly clarified refusal. Never reissue accepted work."""
 import json
 
 from autogate import digest, read_json, require
@@ -7,10 +7,10 @@ from measure import measure
 from tlc_session import local_io_failure, safe
 
 
-def _legacy_local_error(private, fid):
+def _last_message(private, fid):
     paths = list(private.glob(f'{fid}-*/events.jsonl'))
     if len(paths) != 1 or paths[0].resolve() != paths[0]:
-        return False
+        return ''
     last = ''
     with paths[0].open(encoding='utf-8') as stream:
         for line in stream:
@@ -18,7 +18,19 @@ def _legacy_local_error(private, fid):
             item = event.get('item') or {}
             if event.get('type') == 'item.completed' and item.get('type') == 'agent_message':
                 last = item.get('text', '').strip()
-    return local_io_failure(last)
+    return last
+
+
+def clarification(host, path):
+    """Read reviewed context once. Never add files to the worker or change its contract."""
+    require(path.is_absolute() and path.resolve() == path and path.is_file() and path.suffix == '.md'
+            and 40 <= path.stat().st_size <= 32768, 'use an absolute regular Markdown clarification (40-32768 bytes)')
+    raw = path.read_bytes()
+    require(len(raw.decode('utf-8').strip()) >= 40 and b'\0' not in raw, 'empty or invalid clarification')
+    require(getattr(host, 'clarification_bytes', raw) == raw, 'clarification changed since admission')
+    require(not (host.private/'clarification.md').exists(), 'clarification already supplied')
+    host.clarification_bytes = raw
+    return digest(raw)
 
 
 def prepare(host, gate_hash):
@@ -43,6 +55,10 @@ def prepare(host, gate_hash):
             require(digest(safe(host.private/'staged', name).read_bytes()) == expected,
                     f'{name}: changed staged delivery')
     failed = {fid for fid, row in state['fronts'].items() if row['status'] == 'failed'}
+    note = getattr(host, 'clarification', None)
+    if note:
+        require(failed == {note[0]} and set(accepted) == set(host.fronts) - failed
+                and not data.get('blocked'), 'clarify only the sole refused front after all siblings delivered')
     require(failed == set(data['failed']) and not failed.intersection(measured['retries']),
             'inconsistent failure or retry already consumed')
     require(measured['attempts'] + len(host.fronts) - len(accepted) <= host.profile['max_sessions'],
@@ -58,12 +74,21 @@ def prepare(host, gate_hash):
         reason = one('process_exit').get('transient')
         error = one('failed')['error']
         require(error == data['failed'][fid], 'failure evidence changed')
-        if reason is None and 'no explicit delivery' in error and _legacy_local_error(host.private, fid):
+        message = _last_message(host.private, fid) if reason is None and 'no explicit delivery' in error else ''
+        if local_io_failure(message):
             reason = 'local_io'
-        require(reason in ('timeout', 'transport', 'local_io'), f'{fid}: failure is not a transient interruption')
+        if note:
+            require(reason is None and one('process_exit').get('code') == 0 and one('id').get('instance')
+                    and error == f'ValueError {fid}: no explicit delivery. See private events'
+                    and message.upper().startswith('BLOCKED'), 'clarification requires a recorded BLOCKED response')
+            reason = 'clarification'
+        else:
+            require(reason in ('timeout', 'transport', 'local_io'), f'{fid}: failure is not a transient interruption')
         reasons[fid] = reason
         recovery[fid] = dict(start=one('start')['at'], end=one('failed')['at'],
                              instance=next((e['instance'] for e in events if e['label'] == 'id'), None))
+        if note:
+            recovery[fid]['clarification_sha256'] = clarification(host, note[1])
         del state['fronts'][fid]
     return state, accepted, recovery, reasons, measured
 
@@ -76,8 +101,14 @@ def resume(host, prepared):
     host.no_retry = set(recovery)
     snapshot = host.private/'before-resume.json'
     require(not snapshot.exists(), 'recovery snapshot already exists')
+    extra = {}
+    if getattr(host, 'clarification', None):
+        fid = host.clarification[0]
+        extra['clarification_sha256'] = recovery[fid]['clarification_sha256']
+        with (host.private/'clarification.md').open('xb') as out:
+            out.write(host.clarification_bytes)
     store(snapshot, read_json(host.execution))
-    stamp = host.emit('resume', ids=sorted(reasons), reasons=reasons)
+    stamp = host.emit('resume', ids=sorted(reasons), reasons=reasons, **extra)
     for row in recovery.values():
         row['resumed'] = stamp
     return state, measured['attempts'] - len(measured['retries']) - len(recovery)
