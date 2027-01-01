@@ -1742,6 +1742,10 @@
         "scripts/record_review.py",
         "scripts/selftest.py",
         "scripts/status.py",
+        "scripts/tests/test_activity_watch.py",
+        "scripts/tests/test_flow_intent_mjs.py",
+        "scripts/tests/test_resume.py",
+        "scripts/tlc_drafts.py",
         "scripts/tlc_import.py",
         "scripts/tlc_recovery.py",
         "scripts/tlc_session.py",
@@ -1749,8 +1753,8 @@
         "scripts/validate_verification.py"
       ],
       "author": "Tech Leads Club - github.com/tech-leads-club",
-      "version": "1.5.3",
-      "contentHash": "0854cca98f7b068acfb9605951b6cbb1523aefc2c71b7183681af9560f09feb7"
+      "version": "1.5.4",
+      "contentHash": "9970c2a6b32535f766f8c4fe73a7b2d992310c7802415905572a3c731e8e7764"
     },
     {
       "name": "tlc-plan",

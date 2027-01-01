@@ -147,6 +147,31 @@ def tooling_manifest(root, old, source, sha, key, release):
     return paths
 
 
+def _test_input(path, root):
+    """Recognize existing test conventions, excluding the API suite's support modules."""
+    relative = path.relative_to(root)
+    if 'tests' in relative.parts[:-1] and re.fullmatch(r'.+\.test\.[a-zA-Z0-9]+', path.name):
+        return True
+    if relative.parts[:2] != ('api', 'tests') or len(relative.parts) != 3 \
+            or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*\.mjs', path.name):
+        return False
+    try:
+        text = path.read_text(encoding='utf-8')
+    except UnicodeError:
+        return False
+    # Restrict this extra convention to unambiguous top-level headers. Do not
+    # recognize examples inside comments, multiline strings or template literals.
+    call = re.search(r'^test[ \t]*\(', text, re.M)
+    if not call or '\0' in text:
+        return False
+    header = text[:call.start()]
+    if any(marker in header for marker in ('/*', chr(96), chr(92) + '\n')):
+        return False
+    return bool(re.search(
+        r"^import[ \t]+test(?:[ \t]*,[ \t]*\{[^}\n]*\})?[ \t]+from[ \t]+(['\"])node:test\1[ \t]*;?[ \t]*$",
+        header, re.M))
+
+
 def test_intent(directory, tip, sha, key, jobs, data, hosts, root):
     """Compose a one-file test correction independently proved on this exact pivot."""
     from validate_checks import check_file
@@ -173,7 +198,7 @@ def test_intent(directory, tip, sha, key, jobs, data, hosts, root):
     require(len(fronts) == 1 and len(fronts[0]['writes']) == 1, 'expected one test Intent output')
     name = fronts[0]['writes'][0]
     path = safe(ticket, name)
-    require('tests' in path.relative_to(ticket).parts[:-1] and re.fullmatch(r'.+\.test\.[a-zA-Z0-9]+', path.name)
+    require(_test_input(path, ticket) and _test_input(safe(root, name), root)
             and name in hosts[key].plan['inputs'] and name.casefold() not in jobs[key]['writes'],
             'expected a declared test input only')
     for other, job in jobs.items():
@@ -509,11 +534,13 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
                         require(resume and interrupted['phase'] == 'partial', 'clarify a partial execution only')
                         host = hosts[retry]
                         host.clarification = (clarify[0], Path(clarify[1]))
-                        # Before changing the ledger, prove there is exactly one unaccepted front.
+                    if resume:
+                        # Validate the old evidence and reserve only the remaining authors.
                         import tlc_recovery
+                        host = hosts[retry]
                         host.validate()
-                        tlc_recovery.prepare(host, digest(hook.read_bytes()) if hook else None)
-                        jobs[retry]['cost'] = 1
+                        _, accepted, *_ = tlc_recovery.prepare(host, digest(hook.read_bytes()) if hook else None)
+                        jobs[retry]['cost'] = min(jobs[retry]['cost'], len(host.fronts) - len(accepted))
                 for key, (_, future) in list(running.items()):
                     if future.done():
                         del running[key]

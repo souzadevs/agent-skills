@@ -100,7 +100,9 @@ def _validate(plan, data, root, require_review):
     if data.get('recoveries'):
         if plan.get('version') != 'tlc-auto-1' or data.get('engine') != 'tlc-auto-1':
             return errors + ['only automatic CLI runs can record recoveries']
-        for fid, recovery in data['recoveries'].items():
+        intervals = [(fid, row) for fid, last in data['recoveries'].items()
+                     for row in [*last.get('history', []), last]]
+        for fid, recovery in intervals:
             previous = interval(recovery, 'interrupted attempt')
             resumed = time(recovery['resumed'])
             if fid not in fronts or not previous or resumed is None or resumed < previous[1]:
@@ -113,7 +115,7 @@ def _validate(plan, data, root, require_review):
                     return errors + ['repeated interrupted instance']
                 owners[instance] = fid
             runs.append((fid, *previous, instance))
-            outages[fid] = (previous[1], resumed)
+            outages.setdefault(fid, []).append((previous[1], resumed))
     starts, ends = {}, {}
     for fid in fronts:
         mine = sorted((r for r in runs if r[0] == fid), key=lambda r:r[1])
@@ -157,14 +159,14 @@ def _validate(plan, data, root, require_review):
     # release their slots before starts at the same timestamp. Intervals are half-open.
     boundaries = sorted({t for _, s, e, _ in runs for t in (s, e)} |
                         {t for _, s, e, _, _ in parsed_blocks for t in (s, e)} |
-                        {t for interval_pair in outages.values() for t in interval_pair})
+                        {t for periods in outages.values() for pair in periods for t in pair})
     idle = {fid: 0 for fid in fronts}
     for left, right in zip(boundaries, boundaries[1:]):
         active = {fid for fid, s, e, _ in runs if s <= left < e}
         if len(active) > capacity:
             errors.append('concurrency exceeds capacity')
         ready = {fid for fid, f in fronts.items() if left < ends[fid]
-                 and not (fid in outages and outages[fid][0] <= left < outages[fid][1])
+                 and not any(s <= left < e for s, e in outages.get(fid, []))
                  and all(ends[d] <= left for d in f['depends_on'])}
         for fid, s, e, reason, owner in parsed_blocks:
             if s <= left < e:

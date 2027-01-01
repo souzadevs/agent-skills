@@ -103,6 +103,7 @@ def measure(feature, partial=False):
     events = defaultdict(lambda: defaultdict(list))
     seen, active = set(), set()
     reservations, retries, recovered = {}, {}, {}
+    counts, drafts, first = defaultdict(int), {}, {}
     state = read_json(feature/'dispatch-state.json')
     final = state['fronts']
     state['fronts'] = {}
@@ -117,21 +118,30 @@ def measure(feature, partial=False):
         if e['label'] == 'resume':
             released.clear()  # An interruption is not scheduler latency.
             failed = {fid for fid, s in state['fronts'].items() if s['status'] == 'failed'}
-            require(not active and not expected and not recovered and failed and sorted(failed) == e['ids'],
+            require(not active and not expected and failed and sorted(failed) == e['ids'],
                     'invalid recovery boundary')
             for fid in e['ids']:
                 previous = events[fid]
-                require(fid not in retries and len(previous['start']) == len(previous['process_exit']) == 1
+                require(len(previous['start']) == len(previous['process_exit']) == 1
                         and len(previous['failed']) == 1 and len(previous['id']) <= 1
                         and previous['start'][0].get('route') == fronts[fid].get('route')
                         and e['reasons'][fid] in ('timeout', 'transport', 'local_io', 'clarification'),
                         'invalid interrupted attempt')
-                recovered[fid] = dict(start=previous['start'][0]['at'], end=previous['failed'][0]['at'],
+                original = previous['process_exit'][0]
+                reason = e['reasons'][fid]
+                require(original.get('transient') == reason or
+                        (original.get('transient') is None and reason in ('local_io', 'clarification')),
+                        'interruption reason changed')
+                old = recovered.get(fid)
+                recovered[fid] = dict(start=first[fid], end=previous['failed'][0]['at'],
                                       resumed=e['at'], instance=(previous['id'] or [{}])[0].get('instance'))
+                if old:
+                    recovered[fid]['history'] = old.get('history', []) + [
+                        {k:v for k,v in old.items() if k != 'history'}]
                 if e['reasons'][fid] == 'clarification':
                     original = previous['process_exit'][0]
                     checksum = e.get('clarification_sha256', '')
-                    require(len(failed) == 1 and len(state['fronts']) == len(fronts)
+                    require(fid not in retries and not old and len(failed) == 1 and len(state['fronts']) == len(fronts)
                             and original.get('transient') is None and original.get('code') == 0
                             and recovered[fid]['instance'] and re.fullmatch(r'[0-9a-f]{64}', checksum)
                             and previous['failed'][0]['error'] == f'ValueError {fid}: no explicit delivery. See private events',
@@ -151,6 +161,7 @@ def measure(feature, partial=False):
             released.clear()
             expected.update(e['ids'])
             for fid in e['ids']:
+                counts[fid] = 0
                 reservations[fid] = e['at']
                 active.add(fid)
                 state['fronts'][fid] = dict(status='running', pool='codex-exec', instance='reserved-'+fid)
@@ -160,8 +171,7 @@ def measure(feature, partial=False):
         require(fid in active, 'event outside its reservation')
         if kind == 'retry':
             previous = events[fid]
-            require(fid not in retries and fid not in recovered
-                    and len(previous['start']) == len(previous['process_exit']) == 1
+            require(len(previous['start']) == len(previous['process_exit']) == 1
                     and len(previous['id']) <= 1 and previous['process_exit'][0].get('transient') == e['reason']
                     and e['reason'] in ('timeout', 'transport', 'local_io')
                     and previous['start'][0].get('route') == fronts[fid].get('route')
@@ -173,9 +183,20 @@ def measure(feature, partial=False):
             continue
         events[fid][kind].append(e)
         if kind == 'start':
-            require(fid in expected and number(e['at']) >= number(retries.get(fid, reservations[fid])),
+            require(fid in expected and number(e['at']) >= number(retries[fid] if counts[fid] else reservations[fid]),
                     'unassigned launch')
+            if not counts[fid]:
+                first[fid] = e['at']
+            counts[fid] += 1
             expected.remove(fid)
+        elif kind == 'draft':
+            require(len(events[fid]['draft']) == 1 and len(events[fid]['process_exit']) == 1
+                    and (e['files'] or fid in drafts) and set(e['files']) <= set(fronts[fid]['writes'])
+                    and all(re.fullmatch(r'[0-9a-f]{64}', h) for h in e['files'].values()), 'invalid draft')
+            if e['files']:
+                drafts[fid] = dict(attempt=e['attempt'], files=e['files'])
+            else:
+                del drafts[fid]
         elif kind == 'id':
             require(fid not in expected and e['instance'] not in seen, 'unknown or repeated session')
             seen.add(e['instance'])
@@ -205,8 +226,8 @@ def measure(feature, partial=False):
         for name in ('start','id','process_exit','accepted'):
             require(len(group[name]) == 1, f'{fid}: expected one {name}')
         actual_start = group['start'][0]['at']
-        if fid in retries:
-            require(r['attempts'] == 2 and r['start'] == reservations[fid]
+        if counts[fid] > 1:
+            require(r['attempts'] == counts[fid] and r['start'] == reservations[fid]
                     and r['attempt_start'] == actual_start, 'missing retry evidence')
         else:
             require(r['start'] == actual_start and r.get('attempts', 1) == 1, 'missing start evidence')
@@ -236,7 +257,7 @@ def measure(feature, partial=False):
                 failed_before_start=before_start,
                 incomplete=sorted(set(fronts) - {r['front'] for r in results}),
                 deliveries=len(results), metrics=metrics, retries=sorted(retries),
-                recoveries=recovered, attempts=sum(e['label'] == 'start' for e in rows),
+                drafts=drafts, recoveries=recovered, attempts=sum(e['label'] == 'start' for e in rows),
                 elapsed=round(max(ends) - min(starts), 3) if starts and len(starts) == len(ends) else None,
                 intervals=results)
 

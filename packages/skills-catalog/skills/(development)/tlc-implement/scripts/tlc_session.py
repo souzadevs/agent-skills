@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import threading
+import time
 
 from autogate import checked_path, digest, require
 
@@ -30,7 +31,7 @@ def retry_reason(message):
 
 
 def local_io_failure(message):
-    """A failed local tool transport can be retried once under identical permissions."""
+    """A failed local tool transport can be retried under identical permissions."""
     return (message.upper().startswith('BLOCKED')
             and re.search(r'failed to create stream fd|too many open files', message, re.I) is not None)
 
@@ -161,16 +162,43 @@ def observe(exe, cwd, meta, task, seconds, emit, fid, route=None):
     sid = summary = ''
     completed = failed = False
     usage = {}
-    timed_out = threading.Event()
     reason = None
-    with (meta/'stderr').open('x', encoding='utf-8') as err, (meta/'events.jsonl').open('x', encoding='utf-8') as stream:
+    with (meta/'stderr').open('x', encoding='utf-8') as err, \
+            (meta/'events.jsonl').open('x', encoding='utf-8') as stream, \
+            (meta/'silence.jsonl').open('x', encoding='utf-8') as silence:
         proc = subprocess.Popen(args, cwd=cwd, env=env, text=True, encoding='utf-8', stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=err, start_new_session=True)
-        start = emit('start', front=fid, pid=proc.pid, route=route)
-        def terminate(timeout=False):
+        activity = threading.Condition()
+        last_active = time.monotonic()
+        generation = 0
+        stopped = False
+
+        def touch():
+            nonlocal last_active, generation
+            with activity:
+                last_active = time.monotonic()
+                generation += 1
+                activity.notify_all()
+
+        def warn_on_silence():
+            # CLI silence can be legitimate reasoning or a running tool. The old
+            # seconds argument is only a renewable warning interval, never a
+            # process lifetime limit. Keep notices out of the receipt timeline.
+            with activity:
+                while not stopped:
+                    idle = time.monotonic() - last_active
+                    if idle < seconds:
+                        activity.wait(seconds - idle)
+                        continue
+                    if proc.poll() is not None:
+                        return
+                    print(json.dumps(dict(observed=now(), pid=proc.pid,
+                                          silent_seconds=idle)), file=silence, flush=True)
+                    warned_generation = generation
+                    activity.wait_for(lambda: stopped or generation != warned_generation)
+
+        def terminate():
             if proc.poll() is None:
-                if timeout:
-                    timed_out.set()
                 try:
                     if os.name == 'posix':
                         os.killpg(proc.pid, signal.SIGKILL)
@@ -178,12 +206,14 @@ def observe(exe, cwd, meta, task, seconds, emit, fid, route=None):
                         proc.kill()
                 except ProcessLookupError:
                     pass
-        timer = threading.Timer(seconds, terminate, args=(True,))
-        timer.start()
+        watcher = threading.Thread(target=warn_on_silence, name='tlc-silence-watch', daemon=True)
+        watcher.start()
         try:
+            start = emit('start', front=fid, pid=proc.pid, route=route)
             proc.stdin.write(task)
             proc.stdin.close()
             for line in proc.stdout:
+                touch()
                 event = json.loads(line)
                 event['observed'] = now()
                 print(json.dumps(event), file=stream, flush=True)
@@ -205,14 +235,15 @@ def observe(exe, cwd, meta, task, seconds, emit, fid, route=None):
                     emit('activity', front=fid, action=item['type'], status=kind, code=item.get('exit_code'))
             code = proc.wait()
         finally:
-            timer.cancel()
+            with activity:
+                stopped = True
+                activity.notify_all()
+            watcher.join()
             terminate()
             proc.wait()
             proc.stdout.close()
         if completed and not failed and not code and local_io_failure(summary):
             reason = 'local_io'
-        elif timed_out.is_set() and not failed:
-            reason = 'timeout'
         ended = emit('process_exit', front=fid, code=code, transient=reason)
     if reason and (not completed or reason == 'local_io'):
         raise TransientTurn(reason)

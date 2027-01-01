@@ -2928,7 +2928,7 @@
           "verify.md"
         ],
         "lastModified": "2027-01-01",
-        "version": "1.5.3",
+        "version": "1.5.4",
         "scriptRuntimes": [
           "Python"
         ],
@@ -2968,6 +2968,10 @@
           "scripts/record_review.py",
           "scripts/selftest.py",
           "scripts/status.py",
+          "scripts/tests/test_activity_watch.py",
+          "scripts/tests/test_flow_intent_mjs.py",
+          "scripts/tests/test_resume.py",
+          "scripts/tlc_drafts.py",
           "scripts/tlc_import.py",
           "scripts/tlc_recovery.py",
           "scripts/tlc_session.py",
