@@ -356,6 +356,79 @@ class Landing(unittest.TestCase):
         self.assertEqual(flow.head(self.root), candidate)
         self.assertEqual((self.root/runner).read_bytes(), b'new')
 
+    def test_attach_test_intent_only_to_its_sole_reader_at_exact_pivot(self):
+        name = 'app/tests/order.test.mjs'
+        (self.root/name).parent.mkdir(parents=True)
+        (self.root/name).write_bytes(b'old')
+        self.git(self.root, 'add', name)
+        self.git(self.root, 'commit', '-qm', 'existing regression')
+        tip = flow.head(self.root)
+        ticket = self.root.parent/'check'
+        self.git(self.root, 'clone', '-q', str(self.root), str(ticket))
+        (ticket/name).write_bytes(b'new')
+        self.git(ticket, 'commit', '-qam', 'reviewed test change')
+        revision = flow.head(ticket)
+        d = ticket/'.specs/features/regression'
+        d.mkdir(parents=True)
+        store(d/'parallel.json', {'fronts':[{'writes':[name]}]})
+        for filename in ('checks.md', 'verification.md', 'proofs.md'):
+            (d/filename).write_bytes(b'proof')
+        receipt = dict(revision=revision, sha256=digest(b'proof'), evidence='.specs/features/regression/verification.md')
+        store(d/'execution.json', dict(reviews=[receipt]))
+        self.git(self.source, 'fetch', '-q', str(ticket), revision)
+        self.git(self.source, 'switch', '-q', '--detach', 'FETCH_HEAD')
+        candidate = self.commit(self.source, 'first')
+        directory = self.source/'.specs/features/A'
+        directory.mkdir(parents=True)
+        report = directory/'verification.md'
+        host = SimpleNamespace(root=self.source, directory=directory, plan={'inputs':[name]})
+        jobs = {'A':job('orders.rs'), 'B':job('b.rs')}
+        jobs['A']['inputs'].add(name)
+        def check(base=tip, sha=candidate):
+            return flow.test_intent(d, base, sha, 'A', jobs, {}, {'A':host}, self.root)
+        line = '**Test-Intent**: regression '+revision
+        with patch('validate_checks.check_file', return_value=([], [])), \
+             patch('validate_verification._check_feature', return_value=([], [])) as gate:
+            for invalid in ('unreviewed', line+'\n'+line, chr(96)*3+'\n'+line+'\n'+chr(96)*3):
+                report.write_text(invalid, encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'review'):
+                    check()
+            report.write_text(line, encoding='utf-8')
+            jobs['B']['inputs'].add(name)
+            with self.assertRaisesRegex(ValueError, 'overlap'):
+                check()
+            jobs['B']['inputs'].clear()
+            with self.assertRaisesRegex(ValueError, 'pivot'):
+                check(revision)
+            gate.return_value = (['missing proof'], [])
+            with self.assertRaisesRegex(ValueError, 'missing proof'):
+                check()
+            gate.return_value = ([], [])
+            (d/'verification.md').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'review'):
+                check()
+            (d/'verification.md').write_bytes(b'proof')
+            host.plan['inputs'].clear()
+            with self.assertRaisesRegex(ValueError, 'input'):
+                check()
+            host.plan['inputs'].append(name)
+            approved = check()
+            self.assertEqual((approved['path'], approved['sha'], approved['digest']),
+                             (name, revision, digest(b'new')))
+            (self.source/name).write_bytes(b'uncommitted')
+            with self.assertRaisesRegex(ValueError, 'contents differ'):
+                check()
+            (self.source/name).write_bytes(b'other')
+            self.git(self.source, 'commit', '-qam', 'changed again')
+            with self.assertRaisesRegex(ValueError, 'blob'):
+                check(sha=flow.head(self.source))
+            self.git(self.source, 'switch', '-q', '--detach', candidate)
+            with self.assertRaisesRegex(ValueError, 'outside reviewed'):
+                flow.advance(self.root, self.source, candidate, self.outputs, 'A')
+            flow.advance(self.root, self.source, candidate, {**self.outputs, name:approved['digest']}, 'A')
+            self.assertEqual(flow.head(self.root), candidate)
+            self.assertEqual((self.root/name).read_bytes(), b'new')
+
     def test_local_continuation_requires_explicit_tip_and_keeps_preview_unconfirmed(self):
         previous = flow.head(self.root)
         spec = dict(repository='org/project', plans={'prior':{}, 'next':{}})

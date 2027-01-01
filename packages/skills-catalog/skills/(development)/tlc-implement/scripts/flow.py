@@ -147,6 +147,61 @@ def tooling_manifest(root, old, source, sha, key, release):
     return paths
 
 
+def test_intent(directory, tip, sha, key, jobs, data, hosts, root):
+    """Compose a one-file test correction independently proved on this exact pivot."""
+    from validate_checks import check_file
+    from validate_verification import _check_feature
+    require(directory.is_absolute() and directory.resolve() == directory
+            and directory.parent.name == 'features' and directory.parent.parent.name == '.specs'
+            and not (directory/'plan.md').exists() and directory.name not in jobs
+            and re.fullmatch(r'[\w-]+', directory.name, re.ASCII), 'expected a separate test Intent directory')
+    ticket = directory.parent.parent.parent
+    require((ticket/'.git').is_dir() and (ticket/'.git').resolve() == ticket/'.git'
+            and not (ticket/'.git/tlc-preview').exists()
+            and all(ticket != p and ticket not in p.parents and p not in ticket.parents
+                    for p in [root, *(h.root for h in hosts.values())]), 'use an isolated ordinary test checkout')
+    revision = head(ticket)
+    require(git(ticket, 'rev-list', '--parents', '-n', '1', revision).split() == [revision, tip],
+            'test Intent must be a single commit on the current pivot')
+    lines = strip_fences((hosts[key].directory/'verification.md').read_text(encoding='utf-8'))
+    require([s.strip() for s in lines if s.strip().startswith('**Test-Intent**:')]
+            == [f'**Test-Intent**: {directory.name} {revision}'], 'review must identify the exact test Intent')
+    for filename in ('parallel.json','execution.json','checks.md','proofs.md','verification.md'):
+        path = directory/filename
+        require(path.resolve() == path and path.is_file(), 'expected regular test Intent evidence')
+    fronts = read_json(directory/'parallel.json')['fronts']
+    require(len(fronts) == 1 and len(fronts[0]['writes']) == 1, 'expected one test Intent output')
+    name = fronts[0]['writes'][0]
+    path = safe(ticket, name)
+    require('tests' in path.relative_to(ticket).parts[:-1] and re.fullmatch(r'.+\.test\.[a-zA-Z0-9]+', path.name)
+            and name in hosts[key].plan['inputs'] and name.casefold() not in jobs[key]['writes'],
+            'expected a declared test input only')
+    for other, job in jobs.items():
+        if other != key and data.get(other, {}).get('phase') not in LANDED:
+            require(not any(_overlap(name.casefold(), p) for p in job['inputs'] | job['writes']),
+                    'test Intent overlaps another plan: '+other)
+    blob = git(ticket, 'ls-tree', revision, '--', name)
+    require(git(ticket, 'diff', '--no-renames', '--name-only', '-z', tip, revision) == name+'\0'
+            and blob.startswith('100644 blob ') and git(ticket, 'ls-tree', tip, '--', name).startswith('100644 blob ')
+            and blob == git(hosts[key].root, 'ls-tree', sha, '--', name),
+            'expected the identical reviewed test blob as the only change to an existing test')
+    reviews = read_json(directory/'execution.json')['reviews']
+    report_file = directory/'verification.md'
+    checksum = digest(report_file.read_bytes())
+    require(reviews and all(r['sha256'] == checksum and r['evidence'] == report_file.relative_to(ticket).as_posix()
+                            for r in reviews), 'missing or modified test review')
+    check_reviews(ticket, reviews, revision)
+    for errors, warnings in (check_file(str(directory/'checks.md')), _check_feature(str(directory), directory.name)):
+        require(not errors and not warnings, ' / '.join(errors + warnings))
+    original = path.read_bytes()
+    candidate = safe(hosts[key].root, name).read_bytes()
+    # Git already proved identical blobs. Separate clones may use different checkout EOLs.
+    require(original.replace(b'\r\n', b'\n') == candidate.replace(b'\r\n', b'\n'),
+            'test contents differ between the two checkouts')
+    check_base(ticket, revision, {name:digest(original)})
+    return dict(feature=directory.name, sha=revision, path=name, digest=digest(candidate), review=checksum)
+
+
 def advance(root, source, sha, outputs, key, tooling=None):
     """Fast-forward a reviewed local candidate. Diverged candidates need recomposition and review."""
     old = pivot(root)
@@ -218,6 +273,8 @@ def contracts(root, spec, data):
                          writes={f.casefold() for front in host.fronts.values() for f in front['writes']},
                          inputs={f.casefold() for f in host.plan['inputs']},
                          cost=min(host.plan['capacity'], width(host.fronts)))
+        if 'test_intent' in data.get(key, {}):
+            jobs[key]['writes'].add(data[key]['test_intent']['path'].casefold())
         if jobs[key]['cost'] > spec['slots']:
             jobs[key]['error'] = 'plan exceeds total author slots, review cut or capacity'
     return jobs, hosts
@@ -353,8 +410,15 @@ def finish(root, args):
                         and head(host.root) == sha, 'require current integrated proofs and independent review')
                 require(execution['frozen']['graph'] == row['graph'], 'graph changed before review')
                 check_reviews(host.root, execution['reviews'], sha)
-                outputs = execution['integrated_files']
+                outputs = dict(execution['integrated_files'])
                 check_base(root, tip, inputs_for(key, jobs, data))
+                directory = getattr(args, 'with_test_intent', None)
+                if directory is not None:
+                    require(row['phase'] == 'staged' and outputs, 'stage the product before attaching an Intent')
+                    ticket = test_intent(directory, tip, sha, key, jobs, data, hosts, root)
+                    require(ticket['path'] not in outputs, 'test already owned by product')
+                    outputs[ticket['path']] = ticket['digest']
+                    row['test_intent'] = ticket
                 tooling = getattr(args, 'with_tlc', None)
                 advance(root, host.root, sha, outputs, key, tooling)
                 if tooling:
@@ -524,6 +588,8 @@ def main():
     parser.add_argument('--repair-of', metavar='PLAN', help='register a repair of the current pending plan')
     parser.add_argument('--with-tlc', metavar='BASE..RELEASE',
                         help='include an explicitly reviewed coordinator upgrade during manual landing')
+    parser.add_argument('--with-test-intent', metavar='DIRECTORY', type=Path,
+                        help='include a separately verified one-file test Intent during manual landing')
     parser.add_argument('--accept', type=Path)
     parser.add_argument('--auto-land', action='store_true', help='fast-forward reviewed local candidates')
     parser.add_argument('--observe', action='store_true', help='read the latest GitHub deployment for the pivot')
@@ -541,6 +607,8 @@ def main():
         parser.error('use --defer-preview only with --land')
     if args.with_tlc is not None and (not args.land or not args.with_tlc):
         parser.error('use --with-tlc BASE..RELEASE only with --land')
+    if args.with_test_intent is not None and not args.land:
+        parser.error('use --with-test-intent only with --land')
     if (args.auto_land or args.observe) and not args.run:
         parser.error('use --auto-land and --observe with --run')
     if ((args.accept or args.retry or args.repair) and not args.run) or (args.replace_failed and not args.land):
