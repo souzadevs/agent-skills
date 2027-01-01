@@ -11,6 +11,7 @@ import tempfile
 from autogate import digest, read_json, require
 from compose import store
 from flow_metrics import note
+import flow_program
 from record_review import attach
 from status import report
 from tlc_import import _lock
@@ -24,7 +25,7 @@ def _hash(path):
     return digest(path.read_bytes())
 
 
-def profiles(path, root, plans):
+def profiles(path, root, plans, code_first=False):
     if path is None:
         return {}
     path = Path(path)
@@ -40,13 +41,16 @@ def profiles(path, root, plans):
     require(set(obj) == {'plans'} and isinstance(obj['plans'],dict) and obj['plans'],
             'expected named pipeline plans')
     for key, cfg in obj['plans'].items():
-        required = {'prepare','tests','technical','owner'}
+        required = {'prepare','unit','owner'} if code_first else {'prepare','tests','technical','owner'}
         require(key in plans and isinstance(cfg, dict) and required <= set(cfg)
-                and set(cfg) <= required | {'visual','parallel_runs'}
+                and set(cfg) <= required | {'tests','technical','visual','parallel_runs','unit','critical','regression'}
                 and isinstance(cfg['owner'], str) and cfg['owner'].strip(),
                 'invalid pipeline profile or unknown plan')
         hashes = {}
-        for role in set(cfg) - {'owner'}:
+        critical = cfg.get('critical', [])
+        require(isinstance(critical, list) and all(isinstance(n,str) and re.fullmatch(r'[\w-]+', n)
+                                                   for n in critical), 'invalid critical Run list')
+        for role in set(cfg) - {'owner', 'critical'}:
             file = Path(cfg[role])
             hashes[role] = private(file)
             if role == 'parallel_runs':
@@ -88,6 +92,8 @@ def _prove(host, cfg, folder):
     cmd = [sys.executable, '-B', str(SCRIPTS/'check_proofs.py'), host.directory.name]
     if 'parallel_runs' in cfg:
         cmd += ['--parallel-runs', str(_input(cfg, 'parallel_runs'))]
+    if (folder/'predictive.json').is_file():
+        cmd += ['--predictive', str(folder/'predictive.json')]
     _run(cmd, host, folder/'proofs.log', os.environ.copy())
 
 
@@ -115,7 +121,8 @@ def refresh(root, host, base):
     check_base(host.root, base, {})
 
 
-def run(root, host, base, cfg, queued):
+def run(root, host, base, cfg, queued, *, code_first=False, published=None, prior=0, program=None,
+        cumulative=False):
     from flow import check_base, git, head, pivot
     key = host.directory.name
     with _lock(host.root/'.git/tlc-coordinator.lock'):
@@ -124,7 +131,7 @@ def run(root, host, base, cfg, queued):
         verification = host.directory/'verification.md'
 
         def current(sha):
-            require(pivot(root) == base, 'pivot moved. Recompose and repeat checks')
+            require(pivot(root) == (published or base), 'pivot moved. Recompose and repeat checks')
             check_base(host.root, sha, {})
 
         def invoke(role, sha, target):
@@ -138,15 +145,24 @@ def run(root, host, base, cfg, queued):
             data = read_json(host.execution)
             require(not data.get('reviews') and not verification.exists(),
                     'archive any prior review before retrying checks')
-            require(pivot(root) == base, 'stale pipeline base')
+            require(pivot(root) == (published or base), 'stale pipeline base')
             if not data.get('applied'):
                 refresh(root, host, base)
                 host.apply()
-            invoke('prepare', head(host.root), folder/'prepare.md')
+            if program:
+                check_base(host.root, program['sha'], program['outputs'])
+            else:
+                invoke('prepare', head(host.root), folder/'prepare.md')
             sha = head(host.root)
             require(sha != base, 'prepare must commit the candidate')
             git(host.root, 'merge-base', '--is-ancestor', base, sha)
             current(sha)
+        if code_first:
+            with measured(root, key, 'unit', sha):
+                invoke('unit', sha, folder/'unit.md')
+                current(sha)
+                require((folder/'unit.log').read_bytes().strip(), 'missing focused check evidence')
+                return flow_program.snapshot(root, host, base, sha, folder, prior)
         with measured(root, key, 'tests', sha):
             invoke('tests', sha, folder/'tests.md')
             current(sha)
@@ -156,7 +172,14 @@ def run(root, host, base, cfg, queued):
             if proof.exists():
                 _hash(proof)
                 proof.rename(folder/'prior-proofs.md')
+            if program:
+                store(folder/'predictive.json', dict(pivot=str(root), base=base, sha=sha,
+                                                      critical=cfg.get('critical', [])))
             _prove(host, cfg, folder)
+            if cumulative:
+                current(sha)
+                invoke('regression', sha, folder/'regression.md')
+                require((folder/'regression.log').read_bytes().strip(), 'missing cumulative regression evidence')
             current(sha)
             proof_hash = _hash(proof)
             match = re.search(r'^\*\*HEAD\*\*: ([0-9a-f]{4,40})$',
@@ -205,9 +228,13 @@ def run(root, host, base, cfg, queued):
 
 class Queue:
     """One integration worker. Only the coordinator thread writes the plan ledger."""
-    def __init__(self, root, path, plans, retry):
+    def __init__(self, root, path, plans, retry, code_first=False, final=False):
         self.root = root
-        self.configs = profiles(path, root, plans)
+        self.configs = profiles(path, root, plans, code_first)
+        self.code_first = code_first
+        self.final = final
+        require(not code_first or (self.configs and all('unit' in c for c in self.configs.values())),
+                'supply focused unit adapters for programming')
         self.retry = retry
         require(not retry or retry in self.configs, 'retry requires a configured pipeline plan')
         self.future = None
@@ -218,6 +245,10 @@ class Queue:
         from flow import head
         row = data.get(self.retry, {})
         prior = row.get('pipeline', {})
+        require(not self.code_first or not row.get('program'), 'already programmed')
+        if self.final:
+            items, _ = flow_program.chain(data, tip)
+            require(items and items[0][0] == self.retry, 'retry the next candidate in order')
         require(row.get('phase') == 'staged' and prior, 'retry requires staged checks')
         if prior['status'] == 'verified':
             host = hosts[self.retry]
@@ -240,13 +271,31 @@ class Queue:
             if not self.future.done():
                 return False
             try:
-                data[self.key]['pipeline'] = self.future.result()
+                result = self.future.result()
+                data[self.key]['pipeline'] = result
+                if self.code_first:
+                    data[self.key]['program'] = result.copy()
             except Exception as exc:
                 data[self.key]['pipeline'].update(status='failed', error=str(exc)[:400])
                 print(f'{self.key} checks stopped: {exc}', file=sys.stderr)
             self.future = None
             store(path, data)
             return True
+        items, base = flow_program.chain(data, tip) if self.code_first or self.final else ([], tip)
+        if self.final:
+            if not items:
+                return False
+            key, row = items[0]
+            if key not in self.configs or (key != self.retry and not flow_program.parked(row)):
+                return False
+            if len(items) == 1:
+                require('regression' in self.configs[key], 'cumulative regression adapter required')
+            self.key, self.retry = key, None
+            row['pipeline'] = dict(status='running',base=tip)
+            store(path, data)
+            self.future = pool.submit(run, self.root, hosts[key], tip, self.configs[key], now(),
+                                      program=row['program'], cumulative=len(items) == 1)
+            return False
         for key, row in data.items():
             if row['phase'] != 'staged' or key not in self.configs:
                 continue
@@ -254,8 +303,9 @@ class Queue:
                 continue
             queued = now() if self.retry else row.get('stopped_at')
             self.key, self.retry = key, None
-            row['pipeline'] = dict(status='running',base=tip)
+            row['pipeline'] = dict(status='running',base=base)
             store(path, data)
-            self.future = pool.submit(run, self.root, hosts[key], tip, self.configs[key], queued)
+            options = dict(code_first=True, published=tip, prior=flow_program.prior_order(data)) if self.code_first else {}
+            self.future = pool.submit(run, self.root, hosts[key], base, self.configs[key], queued, **options)
             break
         return False

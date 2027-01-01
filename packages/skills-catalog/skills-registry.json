@@ -1734,6 +1734,7 @@
         "references/flow.md",
         "references/memory.md",
         "references/parallel.md",
+        "references/program-first.md",
         "references/verify-screens.md",
         "references/verify.md",
         "scripts/autobuild.py",
@@ -1752,12 +1753,15 @@
         "scripts/flow.py",
         "scripts/flow_metrics.py",
         "scripts/flow_pipeline.py",
+        "scripts/flow_program.py",
         "scripts/hml_receipt.py",
         "scripts/lean_config.py",
         "scripts/lessons.py",
         "scripts/measure.py",
         "scripts/parallel_run.py",
         "scripts/parallel_selftest.py",
+        "scripts/predictive_history.py",
+        "scripts/predictive_model.py",
         "scripts/record_review.py",
         "scripts/selftest.py",
         "scripts/status.py",
@@ -1773,8 +1777,8 @@
         "scripts/validate_verification.py"
       ],
       "author": "Tech Leads Club - github.com/tech-leads-club",
-      "version": "1.5.5",
-      "contentHash": "96514b84bd6fd8033da1f45b6e5f2b36cfbd4b7b91c21a9c0917edff80bd5e57"
+      "version": "1.6.0",
+      "contentHash": "1d3cbb4cd69937b7211422528f7f65e97f937a174697ee649af4404e3d5f7412"
     },
     {
       "name": "tlc-plan",

@@ -4,10 +4,14 @@ description: 'Automatically implement real product build requests without a TLC 
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.5.5
+  version: 1.6.0
 ---
 
 # TLC Implement
+
+When the owner wants all programming first, use [program first](references/program-first.md).
+Run focused units and quick compile checks while coding. Defer full regression, E2E and independent acceptance
+until the scope is programmed. Predictive priority preserves the complete final suite.
 
 **Project customization**: original Tech Leads Club attribution and CC-BY-4.0
 license are retained. Measurable parallel execution is required as defined in

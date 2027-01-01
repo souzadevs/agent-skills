@@ -22,6 +22,7 @@ Windows they run in Git for Windows' bash, because proofs are written for a POSI
 
 Usage:
   python3 <skill-dir>/scripts/check_proofs.py <feature> [--root DIR] [--parallel-runs ABS_JSON]
+      [--predictive ABS_CONTEXT_JSON]
 
 Writes .specs/features/<feature>/proofs.md. Exit 0 every proof passed on a clean tree, 1 otherwise,
 2 usage error.
@@ -86,7 +87,7 @@ def parse_parallel(path):
     return workers, resources
 
 
-def execute_proofs(root, bash, runs, used_runs, lone, build, workers, resources):
+def execute_proofs(root, bash, runs, used_runs, lone, build, workers, resources, priority=(), progress=None):
     """Collapse command aliases. A missing declaration makes the whole command exclusive."""
     commands = {}
     for name in used_runs:
@@ -100,26 +101,39 @@ def execute_proofs(root, bash, runs, used_runs, lone, build, workers, resources)
     # A command also required by Build runs in the final, serial build phase.
     for cmd in build:
         commands.pop(cmd, None)
-    if workers == 1:
-        return {cmd: run(root, cmd, bash) for cmd in commands}
+    preferred = {runs[name] for name in used_runs if name in priority}
+    def execute(cmd):
+        result = run(root, cmd, bash)
+        if progress and cmd in preferred:
+            progress(cmd, *result)
+        return result
+
+    if workers == 1 and not (preferred and resources):
+        return {cmd: execute(cmd) for cmd in commands}
 
     results, active = {}, {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         while commands or active:
             occupied = set().union(*(held for _, held in active.values()))
-            for cmd, needed in list(commands.items()):
-                if len(active) == workers:
-                    break
+            # Compute eligibility in contract order, including conflicts with waiting
+            # predecessors. Priority only breaks ties between eligible commands.
+            ready = []
+            for cmd, needed in commands.items():
                 if needed is None:
-                    # An undeclared command is a barrier in the original execution order.
-                    if not active:
-                        results[cmd] = run(root, cmd, bash)
-                        del commands[cmd]
+                    if not active and not ready:
+                        ready.append(cmd)
                     break
                 if occupied.isdisjoint(needed):
-                    active[pool.submit(run, root, cmd, bash)] = cmd, needed
-                    del commands[cmd]
-                occupied.update(needed)  # Keep conflicting groups in their original order.
+                    ready.append(cmd)
+                occupied.update(needed)
+            if preferred:
+                ready.sort(key=lambda cmd: cmd not in preferred)
+            for cmd in ready[:workers - len(active)]:
+                needed = commands.pop(cmd)
+                if needed is None or workers == 1:
+                    results[cmd] = execute(cmd)
+                else:
+                    active[pool.submit(execute, cmd)] = cmd, needed
             if active:
                 for future in wait(active, return_when=FIRST_COMPLETED).done:
                     cmd, _ = active.pop(future)
@@ -252,6 +266,8 @@ def main(argv=None):
     ap.add_argument("--root", default=".")
     ap.add_argument("--parallel-runs", metavar="ABS_JSON",
                     help="trusted, untracked JSON declaring workers and exclusive resources by Run name")
+    ap.add_argument("--predictive", metavar="ABS_CONTEXT_JSON",
+                    help="prioritize independent Run groups using private history, still run every proof")
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
     fdir = os.path.join(root, ".specs", "features", a.feature)
@@ -286,12 +302,40 @@ def main(argv=None):
                 used_runs.append(m.group(1))
             elif not m and proof and not proof.lower().startswith(("browser", "walk")) and proof not in lone:
                 lone.append(proof)
-    results = execute_proofs(root, bash, runs, used_runs, lone, build, workers, resources)
+    session, priority = None, set()
+    if a.predictive is not None:
+        try:
+            from predictive_history import start
+            candidate = start(Path(a.predictive), Path(root), runs, used_runs, checks, build)
+            selected = set(candidate.priority)
+            if not selected.issubset(used_runs):
+                raise ValueError("unknown Run group")
+            session, priority = candidate, selected
+        except Exception as exc:
+            print(f"check_proofs: predictive order unavailable ({type(exc).__name__}), "
+                  "using normal order", file=sys.stderr)
+    markers = {name: [] for name in priority}
+    for _, proofs in checks:
+        for proof in proofs:
+            m = RUN_PROOF_RE.match(proof)
+            if m and m.group(1) in markers:
+                markers[m.group(1)].append(_unquote(m.group(2)))
+
+    def progress(cmd, code, output):
+        for name in used_runs:
+            if name in markers and runs[name] == cmd:
+                result = "failed" if code else "passed"
+                if not code and not all(sees(output, label) for label in markers[name]):
+                    result = "missing marker"
+                print(f"priority {name}: {result} (full verification pending)", flush=True)
+
+    results = execute_proofs(root, bash, runs, used_runs, lone, build, workers, resources, priority, progress)
     # As before, screen evidence must exist before the build touches the checkout.
     pictures = {name for _, _, files in os.walk(fdir) for name in files if name.endswith(".running.png")}
     for cmd in dict.fromkeys(build):
         results[cmd] = run(root, cmd, bash)
 
+    passed = {name: results[runs[name]][0] == 0 for name in used_runs}
     rows = []
     for cid, proofs in checks:
         for proof in proofs or [""]:
@@ -317,6 +361,7 @@ def main(argv=None):
                 else:
                     code, output = results[runs[m.group(1)]]
                     if not sees(output, _unquote(m.group(2))):
+                        passed[m.group(1)] = False
                         result = "**fail**" if code else "**no test ran**"
             elif results[proof][0]:
                 result = "**fail**"
@@ -351,6 +396,11 @@ def main(argv=None):
             out += [f"`{cell(proof)}` - exit {code}", "", "```", *tail(output), "```", ""]
     with open(os.path.join(fdir, "proofs.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(out).rstrip() + "\n")
+    if session is not None and not dirty:
+        try:
+            session.finish(passed)
+        except Exception as exc:
+            print(f"check_proofs: predictive history unavailable ({type(exc).__name__})", file=sys.stderr)
     print("\n".join(out[2:6]))
     for c, p, res in rows:
         if not res.startswith("pass"):

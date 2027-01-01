@@ -11,7 +11,7 @@ from autogate import require
 from tlc_import import _file, _lock
 from tlc_session import now
 
-STAGES = ('authorship', 'prepare', 'tests', 'proofs', 'review', 'visual',
+STAGES = ('authorship', 'prepare', 'unit', 'tests', 'proofs', 'review', 'visual',
           'correction', 'land', 'technical', 'integration')
 EVENTS = ('queued', 'started', 'passed', 'failed', 'stale')
 _writers = threading.Lock()
