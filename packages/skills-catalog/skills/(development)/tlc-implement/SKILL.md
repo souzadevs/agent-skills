@@ -4,7 +4,7 @@ description: 'Automatically implement real product build requests without a TLC 
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.7.0
+  version: 1.8.0
 ---
 
 # TLC Implement
@@ -80,6 +80,8 @@ authorized read-only confirmation. A local PASS leaves the preview obligation op
 
 With trusted shared-flow profiles, `--run --pipeline PROFILE` defaults to `--code-first`.
 After programming, close the reconciled inventory and run `--run --final-checks --pipeline FINAL`.
+Declare isolated `validation_resources` for [parallel final checks](references/program-first.md#parallel-final-checks).
+One coordinator integrates exact reviewed revisions in chain order, one at a time.
 For explicit per-plan validation use `--run --incremental --pipeline PROFILE`.
 Elsewhere apply the same phase order with the project's own runner. Preserve all required gates.
 

@@ -46,23 +46,55 @@ def profiles(path, root, plans, code_first=False):
                     '. Use --incremental only for per-increment validation')
         required = {'prepare','unit','owner'} if code_first else {'prepare','tests','technical','owner'}
         require(key in plans and isinstance(cfg, dict) and required <= set(cfg)
-                and set(cfg) <= required | {'tests','technical','visual','parallel_runs','unit','critical','regression'}
+                and set(cfg) <= required | {'tests','technical','visual','parallel_runs','unit','critical',
+                                            'regression','validation_resources'}
                 and isinstance(cfg['owner'], str) and cfg['owner'].strip(),
                 'invalid pipeline profile or unknown plan')
         hashes = {}
         critical = cfg.get('critical', [])
         require(isinstance(critical, list) and all(isinstance(n,str) and re.fullmatch(r'[\w-]+', n)
                                                    for n in critical), 'invalid critical Run list')
-        for role in set(cfg) - {'owner', 'critical'}:
+        resources = cfg.get('validation_resources', [])
+        if 'validation_resources' in cfg:
+            require(isinstance(resources, list) and resources and
+                    all(isinstance(r, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', r)
+                        for r in resources) and len(set(map(str.casefold, resources))) == len(resources),
+                    'invalid validation resources for '+key)
+        claims = set(map(str.casefold, resources))
+        cost = 1
+        for role in set(cfg) - {'owner', 'critical', 'validation_resources'}:
             file = Path(cfg[role])
             hashes[role] = private(file)
             if role == 'parallel_runs':
                 from check_proofs import parse_parallel
-                parse_parallel(file)
+                cost, groups = parse_parallel(file)
+                claims.update(*groups.values())
             else:
                 require(file.suffix == '.py', 'expected a private Python adapter')
         cfg['hashes'] = hashes
+        if resources:
+            cfg['claims'], cfg['cost'] = claims, cost
     return obj['plans']
+
+
+def validation_window(items, configs, limit, retry):
+    """Reserve a contiguous prefix. Unknown isolation means exclusive use."""
+    keys, busy = [], set()
+    for index, (key, row) in enumerate(items):
+        if key not in configs or (key != retry and not flow_program.parked(row)):
+            break
+        cfg = configs[key]
+        claims, cost = cfg.get('claims'), cfg.get('cost', 1)
+        if keys and (not claims or not busy.isdisjoint(claims) or cost > limit):
+            break
+        if index == len(items)-1:
+            require('regression' in cfg, 'cumulative regression adapter required')
+        keys.append(key)
+        limit -= cost
+        if not claims or limit <= 0:
+            break
+        busy.update(claims)
+    return keys
 
 
 def _input(cfg, role):
@@ -100,12 +132,18 @@ def _prove(host, cfg, folder):
     _run(cmd, host, folder/'proofs.log', os.environ.copy())
 
 
-def check_result(host, state, tip, sha):
+def check_result(host, state, tip, sha, *, private=False):
     """Recheck the exact reviewed artifacts on manual and automatic land alike."""
-    require(state['status'] == 'verified' and state['base'] == tip and state['sha'] == sha,
+    require(state['status'] == ('checked' if private else 'verified')
+            and state['base'] == tip and state['sha'] == sha,
             'pipeline pending, failed or stale. Revalidate this composition')
+    folder = host.private/state['attempt']
+    for role in ('tests', 'regression'):
+        if role in state:
+            require(_hash(folder/(role+'.log')) == state[role], role+' evidence changed after review')
     require(_hash(host.directory/'proofs.md') == state['proofs'], 'proofs changed after review')
-    require(_hash(host.directory/'verification.md') == state['technical'], 'technical report changed')
+    technical = folder/'technical.md' if private else host.directory/'verification.md'
+    require(_hash(technical) == state['technical'], 'technical report changed')
     if 'visual' in state:
         require(_hash(host.private/state['attempt']/'visual.md') == state['visual'],
                 'visual report changed after review')
@@ -125,7 +163,7 @@ def refresh(root, host, base):
 
 
 def run(root, host, base, cfg, queued, *, code_first=False, published=None, prior=0, program=None,
-        cumulative=False):
+        cumulative=False, speculative=False):
     from flow import check_base, git, head, pivot
     key = host.directory.name
     with _lock(host.root/'.git/tlc-coordinator.lock'):
@@ -193,7 +231,7 @@ def run(root, host, base, cfg, queued, *, code_first=False, published=None, prio
 
         def review(role):
             with measured(root, key, role, sha):
-                target = verification if role == 'technical' else folder/'visual.md'
+                target = verification if role == 'technical' and not speculative else folder/(role+'.md')
                 start = now()
                 result = invoke(role, sha, target)
                 end = now()
@@ -208,7 +246,10 @@ def run(root, host, base, cfg, queued, *, code_first=False, published=None, prio
                         'missing '+role+' PASS for this candidate')
                 return (receipt['source'], instance, start, end), _hash(target)
 
-        state = dict(base=base, sha=sha, proofs=proof_hash, attempt=folder.name, status='verified')
+        state = dict(base=base, sha=sha, proofs=proof_hash, attempt=folder.name,
+                     tests=_hash(folder/'tests.log'), status='checked' if speculative else 'verified')
+        if cumulative:
+            state['regression'] = _hash(folder/'regression.log')
         with measured(root, key, 'review', sha):
             roles = ['technical'] + (['visual'] if 'visual' in cfg else [])
             identities = {cfg['owner'].strip().casefold()}
@@ -221,7 +262,10 @@ def run(root, host, base, cfg, queued, *, code_first=False, published=None, prio
                     require(identity not in identities, 'require distinct authors, integrator and reviewers')
                     identities.add(identity)
             current(sha)
-            check_result(host, state, base, sha)
+            check_result(host, state, base, sha, private=speculative)
+            if speculative:
+                state['receipt'] = reviews['technical'].result()[0]
+                return state
             attach(host.root, host.directory, *reviews['technical'].result()[0])
             require(report(host)['phase'] == 'verified', 'incomplete review evidence')
             current(sha)
@@ -229,10 +273,59 @@ def run(root, host, base, cfg, queued, *, code_first=False, published=None, prio
         return state
 
 
+def promote(root, host, data, path, tip):
+    """Caller holds both coordinator locks and has established chain order."""
+    from flow import check_base, pivot
+    row = data[host.directory.name]
+    state, program = row['pipeline'], row['program']
+    sha = program['sha']
+    require(pivot(root) == tip == program['base'], 'stale validation base')
+    check_base(host.root, sha, program['outputs'])
+    check_result(host, state, tip, sha, private=True)
+    source = host.private/state['attempt']/'technical.md'
+    target = host.directory/'verification.md'
+    require(not read_json(host.execution).get('reviews'), 'preserve prior review')
+    with target.open('xb') as output:
+        output.write(source.read_bytes())
+    require(_hash(target) == state['technical'], 'technical report changed during promotion')
+    try:
+        attach(host.root, host.directory, *state['receipt'])
+    except Exception as exc:
+        # A malformed private report can pass the adapter's PASS check yet
+        # fail the full verifier. Retain the original and unblock explicit retry.
+        state.update(status='failed', error=str(exc)[:400])
+        store(path, data)
+        if not read_json(host.execution).get('reviews') and _hash(target) == state['technical']:
+            target.rename(source.with_name('rejected.md'))
+        raise
+    require(report(host)['phase'] == 'verified', 'incomplete review evidence')
+    check_base(host.root, sha, program['outputs'])
+    state['status'] = 'verified'
+    note(root, host.directory.name, 'land', 'queued', sha)
+
+
+def validate_batch(root, hosts, programs, configs, published, last):
+    """Workers own only their private candidates. Drain all before any landing."""
+    with ThreadPoolExecutor(max_workers=len(programs)) as pool:
+        jobs = {key: pool.submit(run, root, hosts[key], rec['base'], configs[key], now(),
+                                 published=published, program=rec, cumulative=key == last,
+                                 speculative=True) for key, rec in programs.items()}
+    results = {}
+    for key, job in jobs.items():
+        try:
+            results[key] = job.result()
+        except Exception as exc:
+            results[key] = dict(status='failed', base=programs[key]['base'], error=str(exc)[:400])
+            print(f'{key} checks stopped: {exc}', file=sys.stderr)
+    return results
+
+
 class Queue:
     """One integration worker. Only the coordinator thread writes the plan ledger."""
-    def __init__(self, root, path, plans, retry, code_first=False, final=False):
+    def __init__(self, root, path, plans, retry, code_first=False, final=False, limit=1):
         self.root = root
+        self.limit = min(4, limit)
+        self.batch = None
         self.configs = profiles(path, root, plans, code_first)
         self.code_first = code_first
         self.final = final
@@ -253,14 +346,32 @@ class Queue:
             items, _ = flow_program.chain(data, tip)
             require(items and items[0][0] == self.retry, 'retry the next candidate in order')
         require(row.get('phase') == 'staged' and prior, 'retry requires staged checks')
-        if prior['status'] == 'verified':
+        if prior['status'] in ('verified', 'checked'):
             host = hosts[self.retry]
             sha = head(host.root)
             try:
-                check_result(host, prior, tip, sha)
+                check_result(host, prior, tip, sha, private=prior['status'] == 'checked')
             except (ValueError, OSError):
                 return  # evidence stale or archived
             raise ValueError('already verified. Retry only interrupted, failed or stale checks')
+
+    def collect(self, path, hosts, data, tip, results):
+        items, _ = flow_program.chain(data, tip)
+        require(list(self.batch) == [k for k, _ in items[:len(self.batch)]]
+                and all(data[k]['program'] == rec for k, rec in self.batch.items()),
+                'program chain changed during validation')
+        blocked = False
+        for key, result in results.items():
+            row = data[key]
+            if blocked:
+                row.setdefault('discarded_checks', []).append(result)
+                row['pipeline'] = row['program'].copy()
+                continue
+            row['pipeline'] = result
+            if key == self.key and result['status'] == 'checked':
+                with _lock(hosts[key].root/'.git/tlc-coordinator.lock'):
+                    promote(self.root, hosts[key], data, path, tip)
+            blocked = result['status'] == 'failed'
 
     def tick(self, pool, path, hosts, data, tip):
         changed = False
@@ -275,13 +386,16 @@ class Queue:
                 return False
             try:
                 result = self.future.result()
-                data[self.key]['pipeline'] = result
+                if self.batch:
+                    self.collect(path, hosts, data, tip, result)
+                else:
+                    data[self.key]['pipeline'] = result
                 if self.code_first:
                     data[self.key]['program'] = result.copy()
             except Exception as exc:
                 data[self.key]['pipeline'].update(status='failed', error=str(exc)[:400])
                 print(f'{self.key} checks stopped: {exc}', file=sys.stderr)
-            self.future = None
+            self.batch = self.future = None
             store(path, data)
             return True
         items, base = flow_program.chain(data, tip) if self.code_first or self.final else ([], tip)
@@ -289,13 +403,24 @@ class Queue:
             if not items:
                 return False
             key, row = items[0]
-            if key not in self.configs or (key != self.retry and not flow_program.parked(row)):
+            if row['pipeline']['status'] == 'checked' and not self.retry:
+                with _lock(hosts[key].root/'.git/tlc-coordinator.lock'):
+                    promote(self.root, hosts[key], data, path, tip)
+                store(path, data)
+                return True
+            keys = validation_window(items, self.configs, self.limit, self.retry)
+            if not keys:
                 return False
-            if len(items) == 1:
-                require('regression' in self.configs[key], 'cumulative regression adapter required')
             self.key, self.retry = key, None
+            # Only the head is running in the ledger. After an interruption
+            # successors still have their unit receipts and no attached review.
             row['pipeline'] = dict(status='running',base=tip)
             store(path, data)
+            if len(keys) > 1:
+                self.batch = {k: data[k]['program'] for k in keys}
+                self.future = pool.submit(validate_batch, self.root, hosts, self.batch,
+                                          self.configs, tip, items[-1][0])
+                return False
             self.future = pool.submit(run, self.root, hosts[key], tip, self.configs[key], now(),
                                       program=row['program'], cumulative=len(items) == 1)
             return False

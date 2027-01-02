@@ -40,8 +40,16 @@ def chain(data, tip):
     return items, tip
 
 
-def validate(spec, hosts, data, tip, configs, final):
+def check_program(key, host, rec):
     from flow import check_base
+    check_base(host.root, rec['sha'], rec['outputs'])
+    log = host.private/rec['attempt']/'unit.log'
+    require(log.resolve() == log and log.is_file() and digest(log.read_bytes()) == rec['unit'],
+            'unit receipt missing or changed: '+key)
+    require(read_json(host.execution).get('applied'), 'missing programmed delivery')
+
+
+def validate(spec, hosts, data, tip, configs, final):
     if final:
         require(not spec['open'] and set(data) == set(spec['plans']) and
                 all(r['phase'] in ('healthy', 'landed', 'superseded') or
@@ -54,13 +62,7 @@ def validate(spec, hosts, data, tip, configs, final):
                 'finish the reviewed candidate with --incremental before programming')
     items, _ = chain(data, tip)
     for key, row in items:
-        rec = row['program']
-        host = hosts[key]
-        check_base(host.root, rec['sha'], rec['outputs'])
-        log = host.private/rec['attempt']/'unit.log'
-        require(log.resolve() == log and log.is_file() and digest(log.read_bytes()) == rec['unit'],
-                'unit receipt missing or changed: '+key)
-        require(read_json(host.execution).get('applied'), 'missing programmed delivery')
+        check_program(key, hosts[key], row['program'])
         if not final:
             require(parked(row), 'finish or reconcile the active final validation first')
     if final and items:
@@ -80,7 +82,8 @@ def reprogram(root, key, tip, hosts, data, configs):
     for name, row in items:
         host = hosts[name]
         sha = head(host.root)
-        require(name in configs and (name == key or parked(row)), 'reconcile the whole unlanded suffix')
+        require(name in configs and (name == key or parked(row) or
+                row['pipeline']['status'] in ('checked', 'failed')), 'reconcile the whole unlanded suffix')
         require(sha != row['program']['sha'], 'supply the corrected commit, including dependent compositions')
         git(host.root, 'merge-base', '--is-ancestor', row['program']['sha'], sha)
         check_base(host.root, sha, {})

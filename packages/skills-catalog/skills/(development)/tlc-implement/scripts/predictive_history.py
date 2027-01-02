@@ -11,7 +11,7 @@ import subprocess
 from autogate import digest, read_json, require
 from compose import store
 from predictive_model import evaluate, predict
-from tlc_import import _file
+from tlc_import import _file, _lock
 
 
 LIMIT = 256
@@ -80,17 +80,20 @@ class _Session:
         require(isinstance(passed, dict) and passed.keys() == self.names
                 and all(type(v) is bool for v in passed.values()), 'incomplete Run outcomes')
         _current(self.root, self.sha)
-        rows = _load(self.pivot)
-        duplicate = any(row['revision'] == self.sha for row in rows)
         # Aliases share an invocation. Any missing marker fails the whole command.
         outcomes = {}
         for name, key in self.ids.items():
             outcomes[key] = outcomes.get(key, True) and passed[name]
         failed = {key for key, ok in outcomes.items() if not ok}
         summary = _file(self.context.parent, 'predictive-result.json')
-        if outcomes and not duplicate:
-            rows.append(dict(revision=self.sha, changed=self.changed, results=outcomes))
-            store(_path(self.pivot), rows[-LIMIT:])
+        # Each plan runs check_proofs in a separate process. Atomic replacement
+        # alone loses updates when two writers start from the same history.
+        with _lock(_file(_path(self.pivot).parent, 'tlc-predictive.lock')):
+            rows = _load(self.pivot)
+            duplicate = any(row['revision'] == self.sha for row in rows)
+            if outcomes and not duplicate:
+                rows.append(dict(revision=self.sha, changed=self.changed, results=outcomes))
+                store(_path(self.pivot), rows[-LIMIT:])
         store(summary, dict(revision=self.sha, cold=self.cold, duplicate=duplicate,
                             tests=len(outcomes), selected=len(self.selected), failed=len(failed),
                             missed=len(failed - self.selected)))

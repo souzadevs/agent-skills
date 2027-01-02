@@ -77,9 +77,8 @@ def _lock(path):
         require(os.fstat(guard.fileno()).st_nlink == 1, 'moved import lock')
         if os.name == 'nt':
             import msvcrt
-            if not os.fstat(guard.fileno()).st_size:
-                guard.write(b'\0')
-                guard.flush()
+            # Windows can lock beyond EOF. Writing a sentinel before locking
+            # races the first owner when several processes create the lock.
             guard.seek(0)
             msvcrt.locking(guard.fileno(), msvcrt.LK_LOCK, 1)
             try:

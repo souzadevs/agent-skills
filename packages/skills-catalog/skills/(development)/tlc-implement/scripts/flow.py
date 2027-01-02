@@ -364,6 +364,8 @@ def enqueue(root, key, checkout, needs=(), dry_run=False, repair_of=None):
         tip = pivot(root)
         spec = inventory(root)
         _, data = ledger(root, spec)
+        require(all(flow_program.parked(row) for _, row in flow_program.pending(data)),
+                'keep the inventory frozen during final validation')
         require(key not in spec['plans'], 'plan already registered: '+key)
         entry = dict(checkout=str(checkout), needs=[])
         spec['plans'][key] = entry
@@ -449,6 +451,14 @@ def finish(root, args):
                     'confirm prior preview or explicitly supersede a failed release')
             with _lock(host.root/'.git/tlc-coordinator.lock'):
                 sha = head(host.root)
+                if row.get('program'):
+                    items, _ = flow_program.chain(data, tip)
+                    require(not spec['open'] and set(spec['plans']) == set(data)
+                            and items and items[0][0] == key, 'land the closed program chain in order')
+                    flow_program.check_program(key, host, row['program'])
+                    if row['pipeline']['status'] == 'checked':
+                        flow_pipeline.promote(root, host, data, path, tip)
+                        store(path, data)
                 timers.enter_context(flow_pipeline.measured(root, key, 'land', sha, enqueue=False))
                 if 'pipeline' in row:
                     flow_pipeline.check_result(host, row['pipeline'], tip, sha)
@@ -507,7 +517,8 @@ def follow(root, spec, hosts, data, tip, auto_land, observe):
                 return True
         return False
     if auto_land:
-        for key, row in data.items():
+        items, _ = flow_program.chain(data, tip)
+        for key, row in (items[:1] if items else data.items()):
             if row['phase'] != 'staged' or row.get('pipeline', {}).get('status', 'verified') != 'verified':
                 continue
             try:
@@ -536,7 +547,8 @@ def coordinate(root, hook, retry=None, repair=None, auto_land=False, observe=Fal
     previous = inventory(root)
     authors = AuthorSlots(previous['slots'])
     initial = True
-    queue = flow_pipeline.Queue(root, pipeline, previous['plans'], retry_checks, code_first, final_checks)
+    queue = flow_pipeline.Queue(root, pipeline, previous['plans'], retry_checks, code_first, final_checks,
+                                limit=min(previous['slots'], previous['max_pending']))
     with _lock(root/'.git/tlc-flow.lock'), ThreadPoolExecutor(max_workers=previous['slots']) as pool, \
             ThreadPoolExecutor(max_workers=1) as integration:
         while True:
