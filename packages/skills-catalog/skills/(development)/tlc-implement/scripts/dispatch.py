@@ -34,6 +34,37 @@ def _text(value, name):
     return value
 
 
+def certify(plan, state, assignments):
+    """Check a feasible maximum for this flat snapshot independently of place()."""
+    rows = state['fronts']
+    completed = {k for k, v in rows.items() if v['status'] == 'completed'}
+    running = [v['pool'] for v in rows.values() if v['status'] == 'running']
+    ready = {f['id']: rows.get(f['id'], {}).get('pool') for f in plan['fronts']
+             if rows.get(f['id'], {}).get('status', 'pending') == 'pending'
+             and completed.issuperset(f['depends_on'])}
+    free = {p: r['capacity'] - r['occupied'] - running.count(p) for p, r in state['pools'].items()}
+    slots = state['shared_budget'] - len(running)
+
+    # Each restricted front fits only its pool. After filling those places,
+    # flexible fronts can use any residual seat. Truncating to slots stays feasible.
+    choices = list(ready.values())
+    usable = sum(min(free[p], choices.count(p)) for p in free) + choices.count(None)
+    maximum = min(slots, sum(free.values()), usable)
+    used, seen = dict.fromkeys(free, 0), set()
+    for row in assignments:
+        fid, pool = row['front'], row['pool']
+        if fid in seen or fid not in ready or pool not in free or ready[fid] not in (None, pool):
+            raise ValueError('invalid dispatch assignment for ' + str(fid))
+        seen.add(fid)
+        used[pool] += 1
+        if used[pool] > free[pool]:
+            raise ValueError('dispatch exceeds free slots in ' + pool)
+    if len(seen) != maximum:
+        raise ValueError(f'dispatch assigned {len(seen)} fronts, feasible maximum is {maximum}')
+    return dict(maximum=maximum, assigned=len(seen), available=free, slots=slots,
+                waiting=sorted(set(ready) - seen))
+
+
 def decide(plan, state):
     """Return a deterministic dispatch decision; raise ValueError on invalid input.
 
@@ -134,7 +165,8 @@ def decide(plan, state):
             if fid in allocations[name]:
                 assignments.append({'front': fid, 'pool': name})
     available = {name: available[name] - len(allocations[name]) for name in POOLS}
-    return {'dispatch': [row['front'] for row in assignments],
+    certificate = certify(plan, state, assignments)
+    return {'dispatch': [row['front'] for row in assignments], 'allocation': certificate,
             'assignments': assignments, 'ready': ready, 'blocked': blocked,
             'capacity': {'shared_budget': budget, 'running': active,
                          'external_occupied': external, 'remaining': slots,

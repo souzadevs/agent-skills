@@ -4,12 +4,18 @@ description: 'Automatically plan a normal product change, a feature request in P
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.1.1
+  version: 1.1.4
 ---
 
 # TLC Plan
 
 Ground the plan in the real request. Validate it so a stranger can build it.
+
+Plan the full requested scope before broad validation by default. Record the scope, criterion IDs,
+focused unit checks and required final proofs across plans. Schedule inexpensive checks during
+programming, then integration, regression, E2E and independent review of the completed scope.
+Keep existing queue assignments. Use per-plan incremental validation only on explicit request or
+when project policy requires it. A plan boundary alone never triggers early acceptance.
 
 ```
 ┌─────┐   ┌───────┐   ┌──────┐   ┌─────────┐
@@ -43,6 +49,14 @@ publication, deploy, destructive operations, payments, messages or data sent to 
 parties, and other external actions require their own explicit authorization.
 Never bypass sandbox permissions, the included quota, or platform limits. Existing
 commit restrictions still apply. These limits are not TLC approval stages.
+
+## Size work for integration
+
+Start from existing code, decisions, prior attempts and the authorized base. Reuse valid plans and proofs. Preserve original IDs, acceptance and visual references. Check the decisive premise against a source and a plausible counterexample. Keep observations, hypotheses, targets and forecasts distinct. Give time or staffing estimates only with assumptions, comparable evidence and uncertainty. When challenged, explain the specific error or new evidence before revising a conclusion. Withdraw unsupported precision.
+
+Use the smallest independently verifiable outcome. Size and risk are separate. An atomic ticket can use the documented single-front path. A feature keeps one accountable owner across layers with independent verification. For an epic, prepare the next independent increments while current ones run. Give each separately releasable increment its own plan when the runner applies whole plans. Split only where the extra handoff buys useful overlap. Preserve required QA, write ownership, dependency and migration constraints.
+
+Name the integration owner, target and baseline before parallel work. If continuous preview is requested, make a working delivery path the first dependency, including authorization, candidate checks, serialized deployment, smoke and recovery. Track any missing capability in the existing plan. Continue safe independent work without accumulating a backlog of unlanded changes.
 
 ## Parallel flow customization
 
@@ -109,13 +123,16 @@ cannot prove prose truthful or prove the real capacity available. Independent re
 
 ## Cut: how many plans
 
-Read every source completely, then decide how many plans it becomes. Default to one. Every one-way
-door in the source is then reviewed together, where the interactions between them are visible;
-split six ways, the same doors arrive in six batches and nobody sees the whole.
+Read the binding sources together. Review interacting one-way decisions together. Use one plan per
+independently releasable outcome. The automatic importer applies a whole plan. When A is usable
+and testable while B waits, give each its own feature folder, acceptance IDs and cumulative gates.
+Keep inseparable layers together. Avoid a plan or branch per agent, file or layer.
 
-Split only for a reason you can defend from evidence: a piece cannot land before another without
-breaking production, a piece waits on an answer only someone else can give, or a piece belongs to
-another team. Each piece is then its own feature folder with its own plan.
+Before admission, declare each predecessor whose output the next plan reads or replaces.
+Give shared files, migration order and other exclusive resources one owner at a time. Preserve the
+first owner's evidence at its SHA. Start the next writer on the matching private unit-checked
+revision during programming or the reviewed pivot in incremental mode. Verify input hashes.
+Leave unrelated plans runnable. Keep later discoveries in the same coordination inventory.
 
 Say when it is big, and what makes it big: one-way doors first, a migration among them, then the
 number of slices. Show the seams that exist - order constraints first, marked as the kind that

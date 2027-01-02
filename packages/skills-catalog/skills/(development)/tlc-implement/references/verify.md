@@ -2,7 +2,7 @@
 
 A safety net that raises the work, not an audit of it. A script settles what can be settled
 mechanically; a fresh sub-agent spends a few minutes on what needs judgement: where the code can
-be wrong while every test stays green. It runs once per feature, beside the screens sub-agent.
+be wrong while every test stays green. Start beside the screens sub-agent. Renew the independent verdict whenever a change invalidates the evidence.
 
 ## Author is not verifier
 
@@ -13,10 +13,11 @@ a new session and write `Verifier: self-verified (degraded - no sub-agent)`; the
 
 ## The round
 
-1. The builder runs `python3 <skill-dir>/scripts/check_proofs.py <feature>` at `HEAD`. It runs each
-   `Run` group and each lone proof once, one at a time, finds each check's line in its group's
-   output, runs the build, checks the pictures and the walk, and writes `proofs.md` with the tail of
-   every run. A red row is the builder's to fix before anything else.
+1. The builder runs `python3 <skill-dir>/scripts/check_proofs.py <feature>` at `HEAD`.
+   Use [parallel proofs](automatic.md#parallel-proofs) only for independent groups.
+   The script runs each distinct command once, checks each expected line, the build, pictures
+   and walk, then writes `proofs.md` in check order with the tail of each run. The builder
+   resolves every red row before review.
 2. The builder dispatches, in the same turn and in parallel, the screens sub-agent when a criterion
    cites a capture ([verify-screens.md](verify-screens.md)) and the Verifier. Both read the same
    `HEAD`. The dispatch prompt names the feature, the files and the diff range, and nothing about
@@ -26,8 +27,8 @@ a new session and write `Verifier: self-verified (degraded - no sub-agent)`; the
 3. The builder fixes everything both name in one pass, reruns `check_proofs.py <feature>`, and when
    the fix changed code re-saves every picture at the new `HEAD` and resumes the round-1 screens
    sub-agent for round 2 (it is the last), writes the closing commit into each finding, and runs the gate.
-   There is no second Verifier: the script shows the proofs green at the new `HEAD`, the fixed tests
-   among them. Record what still fails as an unresolved blocker and continue independent work; do not request approval or claim completion.
+   Renew invalidated independent review on the corrected revision, including the original failing case.
+   Record what still fails as an unresolved blocker and continue independent work.
 
 ## What the Verifier does
 

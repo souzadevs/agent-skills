@@ -17,7 +17,7 @@ class ImportFiles(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)/'project'
+        self.root = Path(temp.name).resolve()/'project'  # Expand Windows short paths before testing drift.
         self.root.mkdir()
         self.private = self.root/'.git/tlc/test'
         (self.root/'old.py').write_bytes(b'original')
@@ -79,7 +79,8 @@ class ImportFiles(unittest.TestCase):
         # Journal, backup, new output, existing replacement: fail after each publication.
         for boundary in range(1, 5):
             with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as temp:
-                root, private = Path(temp), Path(temp)/'.git/private'
+                root = Path(temp).resolve()
+                private = root/'.git/private'
                 (root/'old.py').write_bytes(b'original')
                 (root/'input.txt').write_bytes(b'contract')
                 calls = 0
@@ -118,7 +119,8 @@ class ImportFiles(unittest.TestCase):
         real = importer._publish
         for destination in ('import-journal.json', 'backup', 'new.txt', 'old.py'):
             with self.subTest(destination=destination), tempfile.TemporaryDirectory() as temp:
-                root, private = Path(temp), Path(temp)/'.git/private'
+                root = Path(temp).resolve()
+                private = root/'.git/private'
                 (root/'old.py').write_bytes(b'original')
                 (root/'input.txt').write_bytes(b'contract')
                 def interrupted(path, blob, *args, **kwargs):
@@ -191,7 +193,8 @@ class ImportFiles(unittest.TestCase):
         real = importer._publish
         for boundary in range(1, 5):
             with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as temp:
-                root, private = Path(temp), Path(temp)/'.git/private'
+                root = Path(temp).resolve()
+                private = root/'.git/private'
                 (root/'old.py').write_bytes(b'original')
                 (root/'input.txt').write_bytes(b'contract')
                 calls = 0

@@ -25,7 +25,7 @@ def attach(root, directory, source, instance, start, end):
                                 strip_fences((directory/'checks.md').read_text(encoding='utf-8')))[0]
     require(not issues, ' / '.join(issues))
     require(not data.get('reviews'), 'review already attached. Archive it before a new integration')
-    data['reviews'] = [dict(instance=instance, source=source, start=start, end=end,
+    data['reviews'] = [dict(instance=instance, source=source, start=start, end=end, revision=current,
         delivery='Reviewed integrated behavior, checks and independent examples at ' + current,
         measurement='worker-reported', evidence=path.relative_to(root).as_posix(),
         sha256=digest(path.read_bytes()))]

@@ -2,6 +2,7 @@
 """Single-coordinator continuous queue. No command is taken from work.json."""
 import argparse
 import concurrent.futures as cf
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,13 @@ import sys
 import threading
 import tempfile
 
+import tlc_drafts
+
 from autogate import digest, require, read_json, frozen, mapped
 from compose import store
 from dispatch import decide
 from capacity_advice import advice
+from tlc_slots import available
 from tlc_session import TransientTurn
 from tlc_session import (check_catalog, cli_environment, inspect_files, now, observe, preflight, prompt, safe,
                          snapshot, write_new)
@@ -44,6 +48,9 @@ class Delivery:
         self.retried = 0
         self.no_retry = set()
         self.recoveries = {}
+        self.drafts = {}
+        self.clarification = None
+        self.author_slots = None
 
     def emit(self, label, **details):
         with self.lock:
@@ -55,7 +62,7 @@ class Delivery:
                 print(stamp, label, details.get('front', details.get('ids')), flush=True)
             return stamp
 
-    def validate(self):
+    def validate(self, pending_inputs=()):
         import validate_checks
         import validate_plan
         issues = validate_plan.check_file(str(self.directory/'plan.md'))[0]
@@ -71,26 +78,32 @@ class Delivery:
         paths = set(self.plan['inputs']) | {n for f in self.fronts.values() for n in f['writes']}
         for n in sorted(paths):
             path = safe(self.root, n)
-            require(path.is_file() or n not in self.plan['inputs'], f'unknown input {n}')
+            # Only queue registration may reference an output that has yet to land.
+            # Dispatch and the author runner always repeat this with no exemptions.
+            require(path.is_file() or n not in self.plan['inputs']
+                    or (not path.exists() and n.casefold() in pending_inputs), f'unknown input {n}')
             self.base[n] = digest(path.read_bytes()) if path.is_file() else None
 
     def single(self, fid, number):
-        try:
-            with tempfile.TemporaryDirectory(prefix='.tlc-artifact-', dir=self.root) as directory:
-                return self.isolated(fid, number, Path(directory).resolve())
-        except TransientTurn as error:
-            # Reserve one first attempt for every front, including blocked work.
-            with self.budget_lock:
-                if fid in self.no_retry or len(self.fronts) + self.retried >= self.profile['max_sessions']:
-                    raise
-                self.retried += 1
-                self.emit('retry', front=fid, reason=str(error))
-        with tempfile.TemporaryDirectory(prefix='.tlc-artifact-', dir=self.root) as directory:
-            row = self.isolated(fid, f'{number}-retry', Path(directory).resolve())
-        row['attempt_start'] = row['start']
-        row['start'] = self.reservations[fid]
-        row['attempts'] = 2
-        return row
+        attempts = 0
+        while True:
+            attempts += 1
+            suffix = '' if attempts == 1 else f'-retry{attempts-1}'
+            try:
+                with tempfile.TemporaryDirectory(prefix='.tlc-artifact-', dir=self.root) as directory:
+                    row = self.isolated(fid, f'{number}{suffix}', Path(directory).resolve())
+                if attempts > 1:
+                    row['attempt_start'] = row['start']
+                    row['start'] = self.reservations[fid]
+                    row['attempts'] = attempts
+                return row
+            except TransientTurn as error:
+                # Each front owns one initial session, including those waiting on dependencies.
+                with self.budget_lock:
+                    if fid in self.no_retry or len(self.fronts) + self.retried >= self.profile['max_sessions']:
+                        raise
+                    self.retried += 1
+                    self.emit('retry', front=fid, reason=str(error))
 
     def isolated(self, fid, number, src):
         f = self.fronts[fid]
@@ -119,26 +132,35 @@ class Delivery:
                 else:
                     write_new(src, name, blob)
         start = snapshot(src)
-        task = prompt(f, self.plan_text, self.checks)
+        task = prompt(f, self.plan_text, self.checks) + tlc_drafts.restore(self, fid, src)
+        if self.clarification and fid == self.clarification[0]:
+            task += ('\nCoordinator clarification for this front only. Original scope, files, '
+                     'checks and permissions remain binding. If incompatible, report BLOCKED.\n'
+                     + self.clarification_bytes.decode('utf-8'))
         if self.gate:
             task += '\nFor unchanged outputs already satisfying the contract, explain PRESERVED and list the paths in the delivery.'
-        run = observe(self.exe, src, meta, task, self.profile['timeout'], self.emit, fid,
-                      **({'route': f['route']} if 'route' in f else {}))
-        preserve = bool(self.gate and 'PRESERVED' in run['delivery'])
-        hashes = inspect_files(src, start, f, preserve)
-        kept = [name for name in hashes if start.get(name) == hashes[name]]
-        require(all(name in run['delivery'] for name in kept), 'list preserved files in the receipt')
-        if kept:
-            run['preserved'] = kept
-        if self.gate:
-            # A coordinator-supplied, trusted verifier only. No plan text is executed.
-            require(digest(self.gate.read_bytes()) == self.gate_hash, 'acceptance hook changed')
-            with (meta/'gate.log').open('x', encoding='utf-8') as log:
-                p = subprocess.run([sys.executable, '-IB', str(self.gate), fid, str(src)],
-                                   cwd=src, env=cli_environment(), stdout=log, stderr=subprocess.STDOUT,
-                                   timeout=self.profile['timeout'])
-            require(not p.returncode and (meta/'gate.log').stat().st_size, f'{fid}: acceptance gate failed')
-            require(inspect_files(src, start, f, preserve) == hashes, 'verification modified the delivery')
+        try:
+            run = observe(self.exe, src, meta, task, self.profile['timeout'], self.emit, fid,
+                          **({'route': f['route']} if 'route' in f else {}))
+            preserve = bool(self.gate and 'PRESERVED' in run['delivery'])
+            hashes = inspect_files(src, start, f, preserve)
+            kept = [name for name in hashes if start.get(name) == hashes[name]]
+            require(all(name in run['delivery'] for name in kept), 'list preserved files in the receipt')
+            if kept:
+                run['preserved'] = kept
+            if self.gate:
+                # A coordinator-supplied, trusted verifier only. No plan text is executed.
+                require(digest(self.gate.read_bytes()) == self.gate_hash, 'acceptance hook changed')
+                with (meta/'gate.log').open('x', encoding='utf-8') as log:
+                    p = subprocess.run([sys.executable, '-IB', str(self.gate), fid, str(src)],
+                                       cwd=src, env=cli_environment(), stdout=log, stderr=subprocess.STDOUT,
+                                       timeout=self.profile['timeout'])
+                require(not p.returncode and (meta/'gate.log').stat().st_size, f'{fid}: acceptance gate failed')
+                require(inspect_files(src, start, f, preserve) == hashes, 'verification modified the delivery')
+        except BaseException:
+            # Save only owned bytes, before the temporary workspace is removed.
+            tlc_drafts.save(self, fid, meta, src, start)
+            raise
         for name in hashes:
             write_new(self.private/'staged', name, safe(src, name).read_bytes())
         return dict(**run, front=fid, files=hashes, graph=self.freeze['graph'], accepted=True,
@@ -152,6 +174,37 @@ class Delivery:
             'subagent':dict(capacity=0, occupied=0, evidence='No native workers in this allocation'),
             'codex-exec':dict(capacity=slots, occupied=0, evidence=profile['reason'])}, fronts={})
 
+    def dispatch(self, state, active, serial):
+        result = decide(self.plan, state)
+        shared, name = self.author_slots, self.directory.name
+        demand = len(result['dispatch'])
+        with shared.changed if shared else nullcontext():
+            details = {}
+            if shared:
+                free = shared.supply(name, demand)
+                effective = min(self.plan['capacity'], len(active) + free)
+                state = available(state, shared.limit, shared.limit - free - len(active))
+                result = decide(self.plan, state)
+                result['capacity']['effective'] = effective
+                details['shared'] = shared.evidence(name)
+            with self.budget_lock:
+                remaining = self.profile['max_sessions'] - serial - self.retried
+                tip = advice(self.plan, state, result, remaining)
+                reserved = self.emit('dispatch', ids=result['dispatch'], ready=result['ready'],
+                                     blocked=result['blocked'], active=sorted(active.values()),
+                                     capacity=result['capacity'], advice=tip, **details)
+            if shared:
+                shared.book(name, result['dispatch'], reserved, demand)
+        return result, reserved, tip
+
+    def finish(self, label, fid, **fields):
+        shared, name = self.author_slots, self.directory.name
+        if not shared:
+            return self.emit(label, front=fid, **fields)
+        with shared.changed:
+            at = self.emit(label, front=fid, shared=shared.evidence(name), **fields)
+            shared.release(name, fid, at)
+
     def inspect(self):
         self.validate()
         state = self.initial_state()
@@ -162,6 +215,7 @@ class Delivery:
                               proposed={fid:self.fronts[fid]['writes'] for fid in selection['dispatch']})))
 
     def launch(self, gate=None, resume=False):
+        require(not self.clarification or resume, 'clarification requires a blocked run')
         self.validate()
         profile = self.profile
         slots = self.plan['capacity']
@@ -186,6 +240,12 @@ class Delivery:
             state, serial = tlc_recovery.resume(self, prepared)
         else:
             self.private.mkdir(mode=0o700, parents=True, exist_ok=False)
+            # Concurrent writers can race Windows path resolution while creating a shared parent.
+            staged = self.private/'staged'
+            staged.mkdir(mode=0o700)
+            for front in self.fronts.values():
+                for name in front['writes']:
+                    safe(staged, name).parent.mkdir(parents=True, exist_ok=True)
             self.receipts.mkdir()
             store(self.private/'base.json', self.base)
             self.accepted = {}
@@ -195,15 +255,11 @@ class Delivery:
         failures = {}
         self.reservations = {}
         active = {}
-        with cf.ThreadPoolExecutor(max_workers=slots) as pool:
+        shared, name = self.author_slots, self.directory.name
+        membership = shared.member(name) if shared else nullcontext()
+        with membership, cf.ThreadPoolExecutor(max_workers=slots) as pool:
             while True:
-                result = decide(self.plan, state)
-                with self.budget_lock:
-                    remaining = profile['max_sessions'] - serial - self.retried
-                    tip = advice(self.plan, state, result, remaining)
-                    reserved = self.emit('dispatch', ids=result['dispatch'], ready=result['ready'],
-                                         blocked=result['blocked'], active=sorted(active.values()),
-                                         capacity=result['capacity'], advice=tip)
+                result, reserved, tip = self.dispatch(state, active, serial)
                 if tip['trial_ceiling'] and not serial:
                     print(f"TLC: {slots} vagas. Há trabalho pronto para testar até {tip['trial_ceiling']} "
                           "em outra execução, se houver capacidade. Mantendo o limite atual.", flush=True)
@@ -213,11 +269,14 @@ class Delivery:
                 store(self.statefile, state)
                 for fid in result['dispatch']:
                     serial += 1
-                    sequence = f'{serial}-resumed' if resume else serial
-                    active[pool.submit(self.single, fid, sequence)] = fid
-                if not active:
+                    sequence = f'{serial + self.retried}-resumed' if resume else serial
+                    future = pool.submit(self.single, fid, sequence)
+                    active[future] = fid
+                    if shared:
+                        future.add_done_callback(shared.wake)
+                if not active and not result['ready']:
                     break
-                done, _ = cf.wait(active, return_when=cf.FIRST_COMPLETED)
+                done = shared.wait(name, active) if shared else cf.wait(active, return_when=cf.FIRST_COMPLETED)[0]
                 for future in done:
                     fid = active.pop(future)
                     try:
@@ -225,18 +284,22 @@ class Delivery:
                         require(all(r['instance'] != row['instance'] for r in self.accepted.values()),
                                 'duplicate session ID')
                         row['end'] = now()
+                        if shared:
+                            row['author_slots'] = shared.limit
                         store(self.receipts/(fid+'.json'), row)
                         self.accepted[fid] = row
                         state['fronts'][fid].update(status='completed', instance=row['instance'])
-                        self.emit('accepted', front=fid, files=row['files'], instance=row['instance'])
+                        self.finish('accepted', fid, files=row['files'], instance=row['instance'])
                     except Exception as e:
                         failures[fid] = f'{type(e).__name__} {e}'[:300]
                         state['fronts'][fid] = dict(status='failed', pool='codex-exec')
-                        self.emit('failed', front=fid, error=failures[fid])
+                        self.finish('failed', fid, error=failures[fid])
         store(self.statefile, state)
         data = dict(engine='tlc-auto-1', runs=list(self.accepted.values()), frozen=self.freeze,
                     blocks=[], gate=self.gate_hash, recoveries=self.recoveries, failed=failures,
                     blocked=result['blocked'])
+        if shared or (resume and 'shared_timeline' in read_json(self.execution)):
+            data['shared_timeline'] = digest(self.log.read_text(encoding='utf-8').encode('utf-8'))
         store(self.execution, data)
         require(len(self.accepted) == len(self.fronts), f'partial delivery {failures}, blocked {result["blocked"]}')
         print(f'{len(self.accepted)} deliveries staged in {self.private}/staged. Inspect before --apply. Proofs still pending.')

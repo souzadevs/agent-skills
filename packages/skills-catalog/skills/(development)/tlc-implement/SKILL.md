@@ -4,10 +4,17 @@ description: 'Automatically implement real product build requests without a TLC 
 license: CC-BY-4.0
 metadata:
   author: Tech Leads Club - github.com/tech-leads-club
-  version: 1.2.0
+  version: 1.7.0
 ---
 
 # TLC Implement
+
+Default to [programming the full requested scope first](references/program-first.md).
+Write tests alongside code. Run focused units and quick type or compile checks during programming.
+Track each criterion and its evidence. After reconciling the complete inventory, continue directly to
+integration tests, full regression, E2E and independent review. Prediction changes order only.
+Use incremental validation per plan only when explicitly requested or required by project policy.
+Preserve the mode of an active queue. A programming receipt never grants acceptance.
 
 **Project customization**: original Tech Leads Club attribution and CC-BY-4.0
 license are retained. Measurable parallel execution is required as defined in
@@ -55,13 +62,32 @@ parties, and other external actions require their own explicit authorization.
 Never bypass sandbox permissions, the included quota, or platform limits. Existing
 commit restrictions still apply. These limits are not TLC approval stages.
 
+## Coordinate delivery
+
+Optimize for distinct requested outcomes integrated and independently verified per elapsed hour. For continuous preview, also track the outcomes confirmed on the running target. Protect acceptance, safety and resource budgets. More branches, sessions or busy time alone earn no credit.
+
+Before dispatch, locate existing work and valid evidence. Name one integration owner and the authorized base. Keep an atomic ticket together. Read [delivery and evidence](references/delivery.md) for parallel plans, continuous preview, estimates or performance claims. Compose changes privately during programming. Integrate reviewed increments when eligible in the selected mode. Never infer publication authority.
+
 ## Build automatically in an installed project
+
+For a project with the develop-mix delivery policy, follow [the shared flow](references/flow.md).
+Use [flow.py](scripts/flow.py) as the single entry point for several automatic plans. Register
+prepared independent plans with `--enqueue PLAN CHECKOUT` as soon as they are ready. The default
+window holds three pending plans sharing one FIFO author budget. Declare non-file dependencies with
+`--needs`. Keep one integration owner and renew proofs and review after a base change. It calls
+the existing local runner for each contract and [hml_receipt.py](scripts/hml_receipt.py) for
+authorized read-only confirmation. A local PASS leaves the preview obligation open.
+
+With trusted shared-flow profiles, `--run --pipeline PROFILE` defaults to `--code-first`.
+After programming, close the reconciled inventory and run `--run --final-checks --pipeline FINAL`.
+For explicit per-plan validation use `--run --incremental --pipeline PROFILE`.
+Elsewhere apply the same phase order with the project's own runner. Preserve all required gates.
 
 For a feature with work.json and a project .tlc.json, read [the local runner](references/automatic.md). Always map every check claim to the original numbered obligations using literal AC 1, AC 2 etc. Pick concrete test names and files the writers can implement, consistent with each test owner in work.json. Do not put process scheduling in the user request. Once build intent is real and checks are frozen and validated, the single top-level coordinator runs the local host immediately. A checks-only author stops at the handoff. Never recursively launch a host inside a writer. A small ticket with Intent and no plan stays on the standard one-front route.
 
 ## Dispatch ready work
 
-In installed projects, `autobuild.py` owns the queue and calls the dispatcher internally. Never run a second scheduler alongside it. In other projects, after checks pass, read [the dispatcher guide](references/dispatch.md). Before launching any worker and after each completion, failure or capacity change, call `python3 <skill-dir>/scripts/dispatch.py --plan <feature-dir>/parallel.json --state <feature-dir>/state.json`. Use the Windows command below where applicable. Record separate observations for native subagents and CLI sessions. A budget is a coordination decision. Measure hardware limits independently.
+In installed projects the coordinator calls `autobuild.py` through the shared flow or directly for a standalone feature. The runner dispatches internally. Never launch both for a plan. In other projects, after checks pass, read [the dispatcher guide](references/dispatch.md). Before launching any worker and after each completion, failure or capacity change, call `python3 <skill-dir>/scripts/dispatch.py --plan <feature-dir>/parallel.json --state <feature-dir>/state.json`. Use the Windows command below where applicable. Record separate observations for native subagents and CLI sessions. A budget is a coordination decision. Measure hardware limits independently.
 
 Reserve every returned assignment before launching its isolated worker. Record real instance IDs and receipts. Recompute immediately on every release, even while another module is still running. A failed front cannot release its dependents. The helper selects work and never executes instructions from a plan. The host owns actual launch, reconciliation and independent review.
 
@@ -81,7 +107,7 @@ These hold even if no reference file is read. Each one lives here; the reference
 4. Checks are fixed once `validate_checks.py` passes; a check may be appended when the walk or the
    Verifier finds a missing obligation. In the plan, `Landing`, `Surface` and the stored shape are
    additive; the path and `Changes underneath` are kept true in the commit that changes them.
-5. The Verifier is a fresh sub-agent, never the author, and it always runs, once per feature,
+5. The Verifier is an independent sub-agent. Obtain a current verdict for each feature,
    beside the screens sub-agent. `check_proofs.py` settles the mechanical part - every proof run
    and passing at `HEAD`, the build, the pictures, the walk - and the Verifier spends its time on
    judgement: it opens the test each check's proof selects and says whether that test would fail
@@ -138,7 +164,7 @@ These hold even if no reference file is read. Each one lives here; the reference
 
 | Part                                                | Runs                                                                                                                                                                                          | Cannot catch                                                                                      |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `check_proofs.py` (always)                          | every `Run` group and lone proof once at `HEAD`, one at a time, each check's line found in its run's output, the build, pictures and walk checked                                             | a test that passes for the wrong reason                                                           |
+| `check_proofs.py` (always)                          | each distinct command once at `HEAD`, each check's line in its run's output, the build, pictures and walk checked | a test that passes for the wrong reason |
 | The Verifier (always)                               | each check's test read against its criterion, two examples nobody named, assertions looser than their criterion, checks that contradict a binding capture ([verify.md](references/verify.md)) | a wrong rule whose test reads as right                                                            |
 | The screens sub-agent (a criterion cites a capture) | an inventory of each capture against the author's picture, every row `same` or `differs`, at a named `HEAD` ([verify-screens.md](references/verify-screens.md))                               | spacing, colour and type weight; detail smaller than a screenshot shows; screens no capture draws |
 
@@ -186,7 +212,7 @@ launching new work. Only a current, independently verified delivery returns zero
 
 | When                                               | Command                                                                                                                                                   |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Before starting to build                           | `validate_checks.py <feature> --execute` - it also requires real `**Request**:` provenance or legacy `**Approved**:`, and runs the `Build:` line once: red before any change stops |
+| Before starting to build                           | `validate_checks.py <feature> --execute` requires real `**Request**:` provenance or legacy `**Approved**:`. A red baseline blocks affected work. Follow [checks.md](references/checks.md). |
 | Before each commit                                 | `check_commit.py --message "<msg>"` - it also prints what follows the last commit                                                                         |
 | Before dispatching the Verifier, and after the fix | `check_proofs.py <feature>`                                                                                                                               |
 | Before declaring done                              | `validate_verification.py <feature>`                                                                                                                      |
@@ -207,9 +233,9 @@ mutant to be killed; the fixtures are also a worked example of a passing artifac
 | a model that reads images           | the screens sub-agent                                                     | record the missing capability as a blocker; continue independent work                            |
 | a browser the agent can drive       | saving `<capture>.running.png` and the walk                               | record reproducible steps and the unavailable capability as a blocker                                                |
 
-Test runners: none is built in. `check_proofs.py` runs the commands `checks.md` names as the
-project runs them, one at a time, with no timeout; a run's own parallelism is whatever the project
-configured ([checks.md](references/checks.md)).
+`check_proofs.py` runs the project's [proof commands](references/checks.md) serially by default,
+without a timeout. Read [parallel proofs](references/automatic.md#parallel-proofs) before
+using `--parallel-runs` for independent groups. Each command keeps its own runner settings.
 
 ## Output
 
